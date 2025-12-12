@@ -27,6 +27,9 @@ export class DatabaseService {
   private readonly PRODUCTS_COLLECTION = 'products';
   private readonly VECTORS_COLLECTION = 'vectors';
   private readonly MY_ITEMS_COLLECTION = 'myItems';
+  
+  public readonly TEST_DOC_ID = 'img:00001';
+  private readonly TEST_IMAGE_URL = 'https://www.protoolreviews.com/wp-content/uploads/2016/09/Wrench-Up-Close.jpg';
 
   constructor() {
     this.engine = new CblReactNativeEngine();
@@ -346,6 +349,126 @@ export class DatabaseService {
     } catch (error) {
       console.error('Error deleting myItem:', error);
       throw error;
+    }
+  }
+
+  async createTestMyItem(): Promise<string> {
+    if (!this.myItemsCollection) {
+      throw new Error('myItems collection not initialized');
+    }
+
+    try {
+      const existingDoc = await this.myItemsCollection.document(this.TEST_DOC_ID);
+      if (existingDoc) {
+        await this.myItemsCollection.deleteDocument(existingDoc);
+        console.log(`Deleted existing test doc: ${this.TEST_DOC_ID}`);
+      }
+
+      const doc = new MutableDocument(this.TEST_DOC_ID);
+      
+      doc.setString('owner', 'test_user');
+      doc.setString('name', 'Test Wrench');
+      doc.setString('type', 'myItem');
+      doc.setString('createdAt', new Date().toISOString());
+      doc.setString('imageUrl', this.TEST_IMAGE_URL);
+      doc.setString('status', 'pending_embedding');
+
+      await this.myItemsCollection.save(doc);
+      console.log(`Created test myItem: ${this.TEST_DOC_ID}`);
+      return this.TEST_DOC_ID;
+    } catch (error) {
+      console.error('Error creating test myItem:', error);
+      throw error;
+    }
+  }
+
+  async deleteTestMyItem(): Promise<boolean> {
+    if (!this.myItemsCollection) {
+      return false;
+    }
+    try {
+      const doc = await this.myItemsCollection.document(this.TEST_DOC_ID);
+      if (doc) {
+        await this.myItemsCollection.deleteDocument(doc);
+        console.log(`Deleted test myItem: ${this.TEST_DOC_ID}`);
+        return true;
+      }
+      return false;
+    } catch (error) {
+      console.error('Error deleting test myItem:', error);
+      return false;
+    }
+  }
+
+  async testDocExists(): Promise<boolean> {
+    if (!this.myItemsCollection) {
+      return false;
+    }
+    try {
+      const doc = await this.myItemsCollection.document(this.TEST_DOC_ID);
+      return doc !== null && doc !== undefined;
+    } catch (error) {
+      return false;
+    }
+  }
+
+  async updateMyItemEmbedding(docId: string, embedding: number[]): Promise<void> {
+    if (!this.myItemsCollection) {
+      throw new Error('myItems collection not initialized');
+    }
+
+    try {
+      const existingDoc = await this.myItemsCollection.document(docId);
+      if (!existingDoc) {
+        throw new Error(`Document not found: ${docId}`);
+      }
+
+      const doc = MutableDocument.fromDocument(existingDoc);
+      doc.setArray('embedding', embedding);
+      doc.setString('status', 'embedding_complete');
+      doc.setString('embeddingUpdatedAt', new Date().toISOString());
+
+      await this.myItemsCollection.save(doc);
+      console.log(`Updated embedding for: ${docId} (${embedding.length} dimensions)`);
+    } catch (error) {
+      console.error('Error updating embedding:', error);
+      throw error;
+    }
+  }
+
+  generateMockEmbedding(seed: string): number[] {
+    const embedding = new Array(512).fill(0);
+    for (let i = 0; i < 512; i++) {
+      embedding[i] = Math.sin(seed.charCodeAt(i % seed.length) + i) * 0.5;
+    }
+    return embedding;
+  }
+
+  async searchSimilarVectors(queryVector: number[], limit: number = 10): Promise<any[]> {
+    if (!this.vectorsCollection || !this.database) {
+      return [];
+    }
+
+    try {
+      const query = `
+        SELECT META().id, *, APPROX_VECTOR_DISTANCE(embedding, $queryVector) AS distance
+        FROM catalog.vectors
+        ORDER BY APPROX_VECTOR_DISTANCE(embedding, $queryVector)
+        LIMIT ${limit}
+      `;
+      
+      const resultSet = await this.database.createQuery(query);
+      await resultSet.setParameters({ queryVector });
+      const results = await resultSet.execute();
+      
+      return results.map((row: any) => ({
+        id: row.id,
+        distance: row.distance,
+        ...row.vectors
+      }));
+    } catch (error) {
+      console.error('Error searching similar vectors:', error);
+      return [];
     }
   }
 }

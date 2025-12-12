@@ -20,6 +20,8 @@ interface MyItem {
   name: string;
   owner: string;
   createdAt: string;
+  imageUrl?: string;
+  status?: string;
   [key: string]: any;
 }
 
@@ -173,14 +175,37 @@ export default function MyItemsScreen() {
   };
 
   const renderItem = ({ item }: { item: MyItem }) => {
+    const isTestDoc = item.id === databaseService.TEST_DOC_ID;
+    
     return (
       <View style={styles.itemCard}>
+        {item.imageUrl && (
+          <Image 
+            source={{ uri: item.imageUrl }} 
+            style={styles.itemThumbnail}
+          />
+        )}
         <View style={styles.itemInfo}>
-          <Text style={styles.itemName}>{item.name}</Text>
+          <View style={styles.itemNameRow}>
+            <Text style={styles.itemName}>{item.name}</Text>
+            {isTestDoc && (
+              <View style={styles.testBadge}>
+                <Text style={styles.testBadgeText}>TEST</Text>
+              </View>
+            )}
+          </View>
           <Text style={styles.itemMeta}>Owner: {item.owner}</Text>
           <Text style={styles.itemMeta}>
             {new Date(item.createdAt).toLocaleDateString()}
           </Text>
+          {item.status && (
+            <Text style={[
+              styles.itemStatus,
+              item.status === 'embedding_complete' && styles.statusComplete
+            ]}>
+              {item.status.replace(/_/g, ' ')}
+            </Text>
+          )}
         </View>
         <TouchableOpacity
           style={styles.deleteButton}
@@ -351,18 +376,50 @@ const styles = StyleSheet.create({
     shadowRadius: 2,
     elevation: 2,
   },
+  itemThumbnail: {
+    width: 60,
+    height: 60,
+    borderRadius: 8,
+    marginRight: 12,
+    backgroundColor: '#f0f0f0',
+  },
   itemInfo: {
     flex: 1,
+  },
+  itemNameRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
   },
   itemName: {
     fontSize: 16,
     fontWeight: '600',
     color: '#333',
   },
+  testBadge: {
+    backgroundColor: '#ea2328',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 4,
+  },
+  testBadgeText: {
+    color: '#fff',
+    fontSize: 10,
+    fontWeight: '700',
+  },
   itemMeta: {
     fontSize: 12,
     color: '#999',
     marginTop: 4,
+  },
+  itemStatus: {
+    fontSize: 11,
+    color: '#666',
+    marginTop: 4,
+    fontStyle: 'italic',
+  },
+  statusComplete: {
+    color: '#28a745',
   },
   deleteButton: {
     padding: 8,

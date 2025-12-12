@@ -33,6 +33,7 @@ export default function SettingsScreen() {
   const [productsCount, setProductsCount] = useState<number>(0);
   const [vectorsCount, setVectorsCount] = useState<number>(0);
   const [myItemsCount, setMyItemsCount] = useState<number>(0);
+  const [testDocExists, setTestDocExists] = useState<boolean>(false);
 
   useEffect(() => {
     loadSettings();
@@ -75,9 +76,11 @@ export default function SettingsScreen() {
       const products = await databaseService.getProductsCount();
       const vectors = await databaseService.getVectorsCount();
       const myItems = await databaseService.getMyItemsCount();
+      const hasTestDoc = await databaseService.testDocExists();
       setProductsCount(products);
       setVectorsCount(vectors);
       setMyItemsCount(myItems);
+      setTestDocExists(hasTestDoc);
     } catch (error) {
       console.error('Error fetching counts:', error);
     }
@@ -103,6 +106,30 @@ export default function SettingsScreen() {
       setSyncStatus(`Error: ${error}`);
     } finally {
       setIsSyncing(false);
+    }
+  };
+
+  const handleCreateTestDoc = async () => {
+    try {
+      await databaseService.createTestMyItem();
+      Alert.alert('Success', `Created test document: ${databaseService.TEST_DOC_ID}`);
+      await fetchCounts();
+    } catch (error) {
+      Alert.alert('Error', `Failed to create test document: ${error}`);
+    }
+  };
+
+  const handleDeleteTestDoc = async () => {
+    try {
+      const deleted = await databaseService.deleteTestMyItem();
+      if (deleted) {
+        Alert.alert('Success', `Deleted test document: ${databaseService.TEST_DOC_ID}`);
+      } else {
+        Alert.alert('Info', 'Test document does not exist');
+      }
+      await fetchCounts();
+    } catch (error) {
+      Alert.alert('Error', `Failed to delete test document: ${error}`);
     }
   };
 
@@ -195,6 +222,37 @@ export default function SettingsScreen() {
             {isSyncing ? 'Syncing...' : 'Pull Data from Server'}
           </Text>
         </TouchableOpacity>
+      </View>
+
+      <View style={styles.section}>
+        <Text style={styles.sectionTitle}>Dev Tools</Text>
+        
+        <View style={styles.infoRow}>
+          <Text style={styles.infoLabel}>Test Doc (img:00001)</Text>
+          <Text style={[styles.infoValue, testDocExists ? styles.textSuccess : styles.textMuted]}>
+            {testDocExists ? 'Exists' : 'Not created'}
+          </Text>
+        </View>
+
+        <View style={styles.buttonRow}>
+          <TouchableOpacity 
+            style={[styles.smallButton, styles.createButton]} 
+            onPress={handleCreateTestDoc}
+          >
+            <Text style={styles.smallButtonText}>Create Test Doc</Text>
+          </TouchableOpacity>
+          
+          <TouchableOpacity 
+            style={[styles.smallButton, styles.deleteButton]} 
+            onPress={handleDeleteTestDoc}
+          >
+            <Text style={styles.smallButtonText}>Delete Test Doc</Text>
+          </TouchableOpacity>
+        </View>
+
+        <Text style={styles.devNote}>
+          Creates a wrench image doc for testing visual search
+        </Text>
       </View>
 
       <View style={styles.section}>
@@ -327,5 +385,41 @@ const styles = StyleSheet.create({
   statusText: {
     fontSize: 14,
     color: '#333',
+  },
+  buttonRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginTop: 12,
+    gap: 10,
+  },
+  smallButton: {
+    flex: 1,
+    borderRadius: 8,
+    padding: 12,
+    alignItems: 'center',
+  },
+  createButton: {
+    backgroundColor: '#28a745',
+  },
+  deleteButton: {
+    backgroundColor: '#dc3545',
+  },
+  smallButtonText: {
+    color: '#fff',
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  textSuccess: {
+    color: '#28a745',
+  },
+  textMuted: {
+    color: '#999',
+  },
+  devNote: {
+    fontSize: 12,
+    color: '#999',
+    fontStyle: 'italic',
+    marginTop: 12,
+    textAlign: 'center',
   },
 });

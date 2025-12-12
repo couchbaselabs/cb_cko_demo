@@ -14,7 +14,11 @@
     },
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.cbckodemo.app"
+      "bundleIdentifier": "com.cbckodemo.app",
+      "infoPlist": {
+        "NSPhotoLibraryUsageDescription": "This app needs access to your photo library to select images for visual product search.",
+        "NSCameraUsageDescription": "This app needs access to your camera to capture images for visual product search."
+      }
     },
     "android": {
       "adaptiveIcon": {
