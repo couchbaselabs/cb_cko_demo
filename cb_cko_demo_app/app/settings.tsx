@@ -1,0 +1,331 @@
+import React, { useState, useEffect } from 'react';
+import { 
+  View, 
+  Text, 
+  StyleSheet, 
+  TextInput, 
+  TouchableOpacity, 
+  ScrollView,
+  Alert,
+  ActivityIndicator 
+} from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useDatabase } from '../providers/DatabaseProvider';
+
+const STORAGE_KEYS = {
+  SYNC_URL: '@sync_gateway_url',
+  USERNAME: '@sync_username',
+  PASSWORD: '@sync_password',
+};
+
+const DEFAULT_URL = 'wss://vexlc6f-ekguwo9l.apps.cloud.couchbase.com:4984/cko';
+const DEFAULT_USERNAME = 'fujio';
+const DEFAULT_PASSWORD = 'Couchbase123!';
+
+export default function SettingsScreen() {
+  const { databaseService, isInitialized } = useDatabase();
+  const [syncUrl, setSyncUrl] = useState<string>(DEFAULT_URL);
+  const [username, setUsername] = useState<string>(DEFAULT_USERNAME);
+  const [password, setPassword] = useState<string>(DEFAULT_PASSWORD);
+  const [isSaving, setIsSaving] = useState<boolean>(false);
+  const [isSyncing, setIsSyncing] = useState<boolean>(false);
+  const [syncStatus, setSyncStatus] = useState<string>('Ready');
+  const [productsCount, setProductsCount] = useState<number>(0);
+  const [vectorsCount, setVectorsCount] = useState<number>(0);
+  const [myItemsCount, setMyItemsCount] = useState<number>(0);
+
+  useEffect(() => {
+    loadSettings();
+    if (isInitialized) {
+      fetchCounts();
+    }
+  }, [isInitialized]);
+
+  const loadSettings = async () => {
+    try {
+      const savedUrl = await AsyncStorage.getItem(STORAGE_KEYS.SYNC_URL);
+      const savedUsername = await AsyncStorage.getItem(STORAGE_KEYS.USERNAME);
+      const savedPassword = await AsyncStorage.getItem(STORAGE_KEYS.PASSWORD);
+      
+      if (savedUrl) setSyncUrl(savedUrl);
+      if (savedUsername) setUsername(savedUsername);
+      if (savedPassword) setPassword(savedPassword);
+    } catch (error) {
+      console.error('Error loading settings:', error);
+    }
+  };
+
+  const saveSettings = async () => {
+    setIsSaving(true);
+    try {
+      await AsyncStorage.setItem(STORAGE_KEYS.SYNC_URL, syncUrl);
+      await AsyncStorage.setItem(STORAGE_KEYS.USERNAME, username);
+      await AsyncStorage.setItem(STORAGE_KEYS.PASSWORD, password);
+      Alert.alert('Success', 'Settings saved successfully');
+    } catch (error) {
+      console.error('Error saving settings:', error);
+      Alert.alert('Error', 'Failed to save settings');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const fetchCounts = async () => {
+    try {
+      const products = await databaseService.getProductsCount();
+      const vectors = await databaseService.getVectorsCount();
+      const myItems = await databaseService.getMyItemsCount();
+      setProductsCount(products);
+      setVectorsCount(vectors);
+      setMyItemsCount(myItems);
+    } catch (error) {
+      console.error('Error fetching counts:', error);
+    }
+  };
+
+  const handleSync = async () => {
+    if (isSyncing) return;
+
+    setIsSyncing(true);
+    setSyncStatus('Starting...');
+
+    try {
+      await databaseService.runOneTimeSync(
+        syncUrl,
+        username,
+        password,
+        (status) => setSyncStatus(String(status))
+      );
+      setSyncStatus('Completed');
+      await fetchCounts();
+    } catch (error) {
+      console.error('Sync error:', error);
+      setSyncStatus(`Error: ${error}`);
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  return (
+    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+      <View style={styles.section}>
+        <Text style={styles.sectionTitle}>Sync Gateway Configuration</Text>
+        
+        <Text style={styles.label}>WebSocket URL</Text>
+        <TextInput
+          style={styles.input}
+          value={syncUrl}
+          onChangeText={setSyncUrl}
+          placeholder="wss://..."
+          autoCapitalize="none"
+          autoCorrect={false}
+        />
+
+        <Text style={styles.label}>Username</Text>
+        <TextInput
+          style={styles.input}
+          value={username}
+          onChangeText={setUsername}
+          placeholder="Username"
+          autoCapitalize="none"
+          autoCorrect={false}
+        />
+
+        <Text style={styles.label}>Password</Text>
+        <TextInput
+          style={styles.input}
+          value={password}
+          onChangeText={setPassword}
+          placeholder="Password"
+          secureTextEntry
+          autoCapitalize="none"
+          autoCorrect={false}
+        />
+
+        <TouchableOpacity 
+          style={styles.saveButton} 
+          onPress={saveSettings}
+          disabled={isSaving}
+        >
+          <Text style={styles.buttonText}>
+            {isSaving ? 'Saving...' : 'Save Settings'}
+          </Text>
+        </TouchableOpacity>
+      </View>
+
+      <View style={styles.section}>
+        <Text style={styles.sectionTitle}>Database Info</Text>
+        
+        <View style={styles.infoRow}>
+          <Text style={styles.infoLabel}>Database Name</Text>
+          <Text style={styles.infoValue}>db</Text>
+        </View>
+        <View style={styles.infoRow}>
+          <Text style={styles.infoLabel}>Scope</Text>
+          <Text style={styles.infoValue}>catalog</Text>
+        </View>
+        <View style={styles.infoRow}>
+          <Text style={styles.infoLabel}>Products Count</Text>
+          <Text style={styles.infoValue}>{productsCount}</Text>
+        </View>
+        <View style={styles.infoRow}>
+          <Text style={styles.infoLabel}>Vectors Count</Text>
+          <Text style={styles.infoValue}>{vectorsCount}</Text>
+        </View>
+        <View style={styles.infoRow}>
+          <Text style={styles.infoLabel}>My Items Count</Text>
+          <Text style={styles.infoValue}>{myItemsCount}</Text>
+        </View>
+      </View>
+
+      <View style={styles.section}>
+        <Text style={styles.sectionTitle}>Sync Controls</Text>
+        
+        <View style={styles.statusRow}>
+          <View style={[styles.statusDot, isSyncing && styles.statusDotActive]} />
+          <Text style={styles.statusText}>{syncStatus}</Text>
+        </View>
+
+        <TouchableOpacity 
+          style={[styles.syncButton, isSyncing && styles.syncButtonDisabled]} 
+          onPress={handleSync}
+          disabled={isSyncing}
+        >
+          <Text style={styles.buttonText}>
+            {isSyncing ? 'Syncing...' : 'Pull Data from Server'}
+          </Text>
+        </TouchableOpacity>
+      </View>
+
+      <View style={styles.section}>
+        <Text style={styles.sectionTitle}>Software Versions</Text>
+        
+        <View style={styles.infoRow}>
+          <Text style={styles.infoLabel}>React Native</Text>
+          <Text style={styles.infoValue}>0.76.3</Text>
+        </View>
+        <View style={styles.infoRow}>
+          <Text style={styles.infoLabel}>Expo SDK</Text>
+          <Text style={styles.infoValue}>52.0.0</Text>
+        </View>
+        <View style={styles.infoRow}>
+          <Text style={styles.infoLabel}>Expo Router</Text>
+          <Text style={styles.infoValue}>4.0.0</Text>
+        </View>
+        <View style={styles.infoRow}>
+          <Text style={styles.infoLabel}>cbl-reactnative</Text>
+          <Text style={styles.infoValue}>0.6.3</Text>
+        </View>
+        <View style={styles.infoRow}>
+          <Text style={styles.infoLabel}>Couchbase Lite</Text>
+          <Text style={styles.infoValue}>3.2.x</Text>
+        </View>
+        <View style={styles.infoRow}>
+          <Text style={styles.infoLabel}>React</Text>
+          <Text style={styles.infoValue}>18.3.1</Text>
+        </View>
+        <View style={styles.infoRow}>
+          <Text style={styles.infoLabel}>TypeScript</Text>
+          <Text style={styles.infoValue}>5.3.3</Text>
+        </View>
+      </View>
+    </ScrollView>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+    backgroundColor: '#f5f5f5',
+  },
+  content: {
+    padding: 16,
+    paddingBottom: 40,
+  },
+  section: {
+    backgroundColor: '#fff',
+    borderRadius: 12,
+    padding: 16,
+    marginBottom: 16,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.1,
+    shadowRadius: 4,
+    elevation: 3,
+  },
+  sectionTitle: {
+    fontSize: 16,
+    fontWeight: 'bold',
+    color: '#333',
+    marginBottom: 16,
+  },
+  label: {
+    fontSize: 14,
+    color: '#666',
+    marginBottom: 6,
+  },
+  input: {
+    backgroundColor: '#f5f5f5',
+    borderRadius: 8,
+    padding: 12,
+    fontSize: 14,
+    marginBottom: 16,
+    borderWidth: 1,
+    borderColor: '#e0e0e0',
+  },
+  saveButton: {
+    backgroundColor: '#666',
+    borderRadius: 8,
+    padding: 14,
+    alignItems: 'center',
+  },
+  syncButton: {
+    backgroundColor: '#ea2328',
+    borderRadius: 8,
+    padding: 14,
+    alignItems: 'center',
+    marginTop: 12,
+  },
+  syncButtonDisabled: {
+    backgroundColor: '#ccc',
+  },
+  buttonText: {
+    color: '#fff',
+    fontSize: 16,
+    fontWeight: '600',
+  },
+  infoRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    paddingVertical: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: '#f0f0f0',
+  },
+  infoLabel: {
+    fontSize: 14,
+    color: '#666',
+  },
+  infoValue: {
+    fontSize: 14,
+    color: '#333',
+    fontWeight: '500',
+  },
+  statusRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  statusDot: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: '#999',
+    marginRight: 10,
+  },
+  statusDotActive: {
+    backgroundColor: '#28a745',
+  },
+  statusText: {
+    fontSize: 14,
+    color: '#333',
+  },
+});
