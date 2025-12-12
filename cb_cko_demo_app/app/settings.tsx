@@ -7,7 +7,9 @@ import {
   TouchableOpacity, 
   ScrollView,
   Alert,
-  ActivityIndicator 
+  ActivityIndicator,
+  Modal,
+  FlatList,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useDatabase } from '../providers/DatabaseProvider';
@@ -34,6 +36,9 @@ export default function SettingsScreen() {
   const [vectorsCount, setVectorsCount] = useState<number>(0);
   const [myItemsCount, setMyItemsCount] = useState<number>(0);
   const [testDocExists, setTestDocExists] = useState<boolean>(false);
+  const [searchResults, setSearchResults] = useState<any[]>([]);
+  const [isSearching, setIsSearching] = useState<boolean>(false);
+  const [showResultsModal, setShowResultsModal] = useState<boolean>(false);
 
   useEffect(() => {
     loadSettings();
@@ -130,6 +135,47 @@ export default function SettingsScreen() {
       await fetchCounts();
     } catch (error) {
       Alert.alert('Error', `Failed to delete test document: ${error}`);
+    }
+  };
+
+  const handleGenerateMockEmbedding = async () => {
+    try {
+      const exists = await databaseService.testDocExists();
+      if (!exists) {
+        Alert.alert('Error', 'Test document does not exist. Create it first.');
+        return;
+      }
+
+      const mockEmbedding = databaseService.generateMockEmbedding('test_wrench_image');
+      await databaseService.updateMyItemEmbedding(databaseService.TEST_DOC_ID, mockEmbedding);
+      
+      Alert.alert(
+        'Success', 
+        `Generated mock embedding:\n• Dimensions: ${mockEmbedding.length}\n• Status: embedding_complete`
+      );
+      await fetchCounts();
+    } catch (error) {
+      Alert.alert('Error', `Failed to generate embedding: ${error}`);
+    }
+  };
+
+  const handleTestVectorSearch = async () => {
+    setIsSearching(true);
+    try {
+      const { results, error } = await databaseService.searchWithTestDoc(5);
+      
+      if (error) {
+        Alert.alert('Error', error);
+        return;
+      }
+
+      setSearchResults(results);
+      setShowResultsModal(true);
+      console.log('Vector search results:', results);
+    } catch (error) {
+      Alert.alert('Error', `Vector search failed: ${error}`);
+    } finally {
+      setIsSearching(false);
     }
   };
 
@@ -250,8 +296,29 @@ export default function SettingsScreen() {
           </TouchableOpacity>
         </View>
 
+        <TouchableOpacity 
+          style={[styles.embeddingButton, !testDocExists && styles.buttonDisabled]} 
+          onPress={handleGenerateMockEmbedding}
+          disabled={!testDocExists}
+        >
+          <Text style={styles.buttonText}>Generate Mock Embedding (512-dim)</Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity 
+          style={[styles.searchButton, (!testDocExists || isSearching) && styles.buttonDisabled]} 
+          onPress={handleTestVectorSearch}
+          disabled={!testDocExists || isSearching}
+        >
+          {isSearching ? (
+            <ActivityIndicator size="small" color="#fff" />
+          ) : (
+            <Text style={styles.buttonText}>🔍 Test Vector Search</Text>
+          )}
+        </TouchableOpacity>
+
         <Text style={styles.devNote}>
-          Creates a wrench image doc for testing visual search
+          Creates a wrench image doc for testing visual search.{'\n'}
+          Mock embedding simulates CLIP output for pipeline testing.
         </Text>
       </View>
 
@@ -287,6 +354,57 @@ export default function SettingsScreen() {
           <Text style={styles.infoValue}>5.3.3</Text>
         </View>
       </View>
+
+      <Modal
+        animationType="slide"
+        transparent={true}
+        visible={showResultsModal}
+        onRequestClose={() => setShowResultsModal(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalContent}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Vector Search Results</Text>
+              <TouchableOpacity onPress={() => setShowResultsModal(false)}>
+                <Text style={styles.closeButton}>✕</Text>
+              </TouchableOpacity>
+            </View>
+            
+            {searchResults.length === 0 ? (
+              <View style={styles.noResults}>
+                <Text style={styles.noResultsText}>No matching vectors found</Text>
+                <Text style={styles.noResultsSubtext}>
+                  The vectors collection may not have compatible embeddings
+                </Text>
+              </View>
+            ) : (
+              <FlatList
+                data={searchResults}
+                keyExtractor={(item, index) => item.id || `result-${index}`}
+                renderItem={({ item, index }) => (
+                  <View style={styles.resultItem}>
+                    <View style={styles.resultRank}>
+                      <Text style={styles.resultRankText}>#{index + 1}</Text>
+                    </View>
+                    <View style={styles.resultInfo}>
+                      <Text style={styles.resultId}>{item.id}</Text>
+                      {item.product_id && (
+                        <Text style={styles.resultMeta}>Product: {item.product_id}</Text>
+                      )}
+                      {item.distance != null && (
+                        <Text style={styles.resultDistance}>
+                          Distance: {item.distance.toFixed(4)}
+                        </Text>
+                      )}
+                    </View>
+                  </View>
+                )}
+                contentContainerStyle={styles.resultsList}
+              />
+            )}
+          </View>
+        </View>
+      </Modal>
     </ScrollView>
   );
 }
@@ -421,5 +539,111 @@ const styles = StyleSheet.create({
     fontStyle: 'italic',
     marginTop: 12,
     textAlign: 'center',
+  },
+  embeddingButton: {
+    backgroundColor: '#6f42c1',
+    borderRadius: 8,
+    padding: 14,
+    alignItems: 'center',
+    marginTop: 12,
+  },
+  searchButton: {
+    backgroundColor: '#0d6efd',
+    borderRadius: 8,
+    padding: 14,
+    alignItems: 'center',
+    marginTop: 12,
+  },
+  buttonDisabled: {
+    backgroundColor: '#ccc',
+  },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.5)',
+    justifyContent: 'flex-end',
+  },
+  modalContent: {
+    backgroundColor: '#fff',
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    maxHeight: '70%',
+    paddingBottom: 40,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    padding: 16,
+    borderBottomWidth: 1,
+    borderBottomColor: '#e0e0e0',
+  },
+  modalTitle: {
+    fontSize: 18,
+    fontWeight: 'bold',
+    color: '#333',
+  },
+  closeButton: {
+    fontSize: 24,
+    color: '#999',
+    padding: 4,
+  },
+  noResults: {
+    padding: 40,
+    alignItems: 'center',
+  },
+  noResultsText: {
+    fontSize: 16,
+    color: '#666',
+    marginBottom: 8,
+  },
+  noResultsSubtext: {
+    fontSize: 14,
+    color: '#999',
+    textAlign: 'center',
+  },
+  resultsList: {
+    padding: 16,
+  },
+  resultItem: {
+    flexDirection: 'row',
+    backgroundColor: '#f8f8f8',
+    borderRadius: 8,
+    padding: 12,
+    marginBottom: 8,
+  },
+  resultRank: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: '#ea2328',
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginRight: 12,
+  },
+  resultRankText: {
+    color: '#fff',
+    fontWeight: 'bold',
+    fontSize: 14,
+  },
+  resultInfo: {
+    flex: 1,
+    justifyContent: 'center',
+  },
+  resultId: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#333',
+    fontFamily: 'monospace',
+  },
+  resultMeta: {
+    fontSize: 12,
+    color: '#666',
+    marginTop: 2,
+  },
+  resultDistance: {
+    fontSize: 12,
+    color: '#0d6efd',
+    marginTop: 2,
+    fontWeight: '500',
   },
 });

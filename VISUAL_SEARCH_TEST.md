@@ -147,17 +147,26 @@ The `vectors` collection contains embeddings with references to products. Join r
 - [ ] Verify document appears in My Items list (TEST badge)
 - [ ] Document ID is `img:00001`
 
-### Phase 2: Embedding Generation 🚧
-- [ ] Start with mock embedding for testing
-- [ ] Integrate real ML model (CLIP or MobileNet)
-- [ ] Add `updateItemEmbedding()` function
-- [ ] Store embedding in document
+### Phase 2: Embedding Generation ✅
+- [x] Start with mock embedding for testing
+- [x] Add `updateItemEmbedding()` function
+- [x] Add "Generate Mock Embedding" button to Settings
+- [x] Store embedding in document (512 dimensions)
+- [ ] Integrate real ML model (CLIP or MobileNet) - future
 
-### Phase 3: Vector Search 🚧
-- [ ] Check if vector index exists in `vectors` collection
-- [ ] Create index if needed
-- [ ] Implement `searchSimilarProducts()` query
-- [ ] Test with mock embedding
+### Phase 3: Vector Search ⚠️
+- [x] Implement `searchSimilarVectors()` query
+- [x] Add `getTestDocEmbedding()` function
+- [x] Add `searchWithTestDoc()` convenience function
+- [x] Add "Test Vector Search" button (blue) to Settings
+- [x] Display results in modal with rank, ID, distance
+- [x] Test with actual synced vectors data
+
+**⚠️ LIMITATION:** cbl-reactnative v0.6.3 does NOT support `APPROX_VECTOR_DISTANCE()` yet.
+Vector search is still in beta for native platforms and not exposed in the React Native plugin.
+See: https://cbl-reactnative.dev/ (Limitations section)
+
+Current implementation returns vectors without distance calculation.
 
 ### Phase 4: End-to-End 🚧
 - [ ] Camera capture → embedding → search → results

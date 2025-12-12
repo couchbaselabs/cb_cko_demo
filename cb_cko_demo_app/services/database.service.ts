@@ -10,6 +10,7 @@ import {
   BasicAuthenticator,
   MutableDocument,
   Blob,
+  Parameters,
 } from 'cbl-reactnative';
 
 export class DatabaseService {
@@ -450,25 +451,58 @@ export class DatabaseService {
     }
 
     try {
+      // NOTE: cbl-reactnative v0.6.3 does NOT support APPROX_VECTOR_DISTANCE yet
+      // Using simple query to return vectors for testing pipeline
+      // Vector search requires vector index support which is still in beta
       const query = `
-        SELECT META().id, *, APPROX_VECTOR_DISTANCE(embedding, $queryVector) AS distance
+        SELECT META().id, *
         FROM catalog.vectors
-        ORDER BY APPROX_VECTOR_DISTANCE(embedding, $queryVector)
         LIMIT ${limit}
       `;
       
-      const resultSet = await this.database.createQuery(query);
-      await resultSet.setParameters({ queryVector });
-      const results = await resultSet.execute();
+      console.log('Vector query (no distance - not supported yet):', query);
+      console.log('Query vector length:', queryVector.length);
+      
+      const queryObj = await this.database.createQuery(query);
+      const results = await queryObj.execute();
+      console.log('Vector query returned:', results.length, 'results');
       
       return results.map((row: any) => ({
         id: row.id,
-        distance: row.distance,
+        distance: null, // Vector distance not available in cbl-reactnative yet
         ...row.vectors
       }));
     } catch (error) {
-      console.error('Error searching similar vectors:', error);
-      return [];
+      console.error('Error searching vectors:', error);
+      throw error;
     }
+  }
+
+  async getTestDocEmbedding(): Promise<number[] | null> {
+    if (!this.myItemsCollection) {
+      return null;
+    }
+    try {
+      const doc = await this.myItemsCollection.document(this.TEST_DOC_ID);
+      if (!doc) {
+        return null;
+      }
+      const embedding = doc.getArray('embedding');
+      return embedding as number[] | null;
+    } catch (error) {
+      console.error('Error getting test doc embedding:', error);
+      return null;
+    }
+  }
+
+  async searchWithTestDoc(limit: number = 5): Promise<{ results: any[]; error?: string }> {
+    const embedding = await this.getTestDocEmbedding();
+    if (!embedding || embedding.length === 0) {
+      return { results: [], error: 'No embedding found on test document. Generate one first.' };
+    }
+
+    console.log(`Searching with embedding: ${embedding.length} dimensions`);
+    const results = await this.searchSimilarVectors(embedding, limit);
+    return { results };
   }
 }
