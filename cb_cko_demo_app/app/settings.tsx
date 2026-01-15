@@ -10,9 +10,11 @@ import {
   ActivityIndicator,
   Modal,
   FlatList,
+  Switch,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useDatabase } from '../providers/DatabaseProvider';
+import { useSettings } from '../providers/SettingsProvider';
 
 const STORAGE_KEYS = {
   SYNC_URL: '@sync_gateway_url',
@@ -26,6 +28,7 @@ const DEFAULT_PASSWORD = 'Couchbase123!';
 
 export default function SettingsScreen() {
   const { databaseService, isInitialized } = useDatabase();
+  const { useBackupAPI, setUseBackupAPI } = useSettings();
   const [syncUrl, setSyncUrl] = useState<string>(DEFAULT_URL);
   const [username, setUsername] = useState<string>(DEFAULT_USERNAME);
   const [password, setPassword] = useState<string>(DEFAULT_PASSWORD);
@@ -249,6 +252,32 @@ export default function SettingsScreen() {
           <Text style={styles.infoLabel}>My Items Count</Text>
           <Text style={styles.infoValue}>{myItemsCount}</Text>
         </View>
+      </View>
+
+      <View style={styles.section}>
+        <Text style={styles.sectionTitle}>Embedding Mode</Text>
+        
+        <View style={styles.toggleRow}>
+          <View style={styles.toggleInfo}>
+            <Text style={styles.toggleLabel}>{useBackupAPI ? '🌐 Online' : '📱 Offline'}</Text>
+            <Text style={styles.toggleDescription}>
+              {useBackupAPI 
+                ? 'REST API for embeddings' 
+                : 'Local embeddings'}
+            </Text>
+          </View>
+          <Switch
+            value={useBackupAPI}
+            onValueChange={setUseBackupAPI}
+            trackColor={{ false: '#ccc', true: '#28a745' }}
+            thumbColor={useBackupAPI ? '#fff' : '#f4f3f4'}
+          />
+        </View>
+        
+        <Text style={styles.apiNote}>
+          Online: Send images to REST endpoint for real embeddings.{'\n'}
+          Offline: Generate embeddings locally and query Couchbase Lite vector index.
+        </Text>
       </View>
 
       <View style={styles.section}>
@@ -476,6 +505,32 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     borderBottomWidth: 1,
     borderBottomColor: '#f0f0f0',
+  },
+  toggleRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 8,
+  },
+  toggleInfo: {
+    flex: 1,
+    marginRight: 12,
+  },
+  toggleLabel: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: '#333',
+  },
+  toggleDescription: {
+    fontSize: 13,
+    color: '#666',
+    marginTop: 2,
+  },
+  apiNote: {
+    fontSize: 12,
+    color: '#999',
+    marginTop: 12,
+    lineHeight: 18,
   },
   infoLabel: {
     fontSize: 14,

@@ -11,6 +11,9 @@ import {
   MutableDocument,
   Blob,
   Parameters,
+  VectorIndex,
+  DistanceMetric,
+  ScalarQuantizerType,
 } from 'cbl-reactnative';
 
 export class DatabaseService {
@@ -135,6 +138,7 @@ export class DatabaseService {
         config.setAuthenticator(auth);
         config.setReplicatorType(ReplicatorType.PUSH_AND_PULL);
         config.setContinuous(false);
+        config.setAcceptOnlySelfSignedCerts(false);
 
         this.replicator = await Replicator.create(config);
 
@@ -438,8 +442,9 @@ export class DatabaseService {
   }
 
   generateMockEmbedding(seed: string): number[] {
-    const embedding = new Array(512).fill(0);
-    for (let i = 0; i < 512; i++) {
+    // Use 1536 dimensions to match the embedding API
+    const embedding = new Array(1536).fill(0);
+    for (let i = 0; i < 1536; i++) {
       embedding[i] = Math.sin(seed.charCodeAt(i % seed.length) + i) * 0.5;
     }
     return embedding;
@@ -451,27 +456,52 @@ export class DatabaseService {
     }
 
     try {
-      // NOTE: cbl-reactnative v0.6.3 does NOT support APPROX_VECTOR_DISTANCE yet
-      // Using simple query to return vectors for testing pipeline
-      // Vector search requires vector index support which is still in beta
-      const query = `
-        SELECT META().id, *
+      // First, try the APPROX_VECTOR_DISTANCE query
+      // This will work if the vectors collection has a vector index
+      const vectorQuery = `
+        SELECT META().id, *, APPROX_VECTOR_DISTANCE(embedding, $queryVector) AS distance
         FROM catalog.vectors
+        ORDER BY APPROX_VECTOR_DISTANCE(embedding, $queryVector)
         LIMIT ${limit}
       `;
       
-      console.log('Vector query (no distance - not supported yet):', query);
+      console.log('Attempting vector search with APPROX_VECTOR_DISTANCE...');
       console.log('Query vector length:', queryVector.length);
       
-      const queryObj = await this.database.createQuery(query);
-      const results = await queryObj.execute();
-      console.log('Vector query returned:', results.length, 'results');
-      
-      return results.map((row: any) => ({
-        id: row.id,
-        distance: null, // Vector distance not available in cbl-reactnative yet
-        ...row.vectors
-      }));
+      try {
+        const params = new Parameters();
+        params.setValue('queryVector', queryVector);
+        
+        const queryObj = await this.database.createQuery(vectorQuery);
+        queryObj.parameters = params;
+        const results = await queryObj.execute();
+        console.log('Vector search succeeded! Results:', results.length);
+        
+        return results.map((row: any) => ({
+          id: row.id,
+          distance: row.distance,
+          ...row.vectors
+        }));
+      } catch (vectorError) {
+        // Fallback: APPROX_VECTOR_DISTANCE not available or no vector index
+        console.log('Vector search not available, using fallback:', vectorError);
+        
+        const fallbackQuery = `
+          SELECT META().id, *
+          FROM catalog.vectors
+          LIMIT ${limit}
+        `;
+        
+        const queryObj = await this.database.createQuery(fallbackQuery);
+        const results = await queryObj.execute();
+        console.log('Fallback query returned:', results.length, 'results');
+        
+        return results.map((row: any) => ({
+          id: row.id,
+          distance: null, // No distance available without vector search
+          ...row.vectors
+        }));
+      }
     } catch (error) {
       console.error('Error searching vectors:', error);
       throw error;
@@ -495,10 +525,121 @@ export class DatabaseService {
     }
   }
 
+  async getVectorsIndexes(): Promise<string[]> {
+    if (!this.vectorsCollection) {
+      return [];
+    }
+    try {
+      const indexes = await this.vectorsCollection.indexes();
+      console.log('Vectors collection indexes:', indexes);
+      return indexes.indexes || [];
+    } catch (error) {
+      console.error('Error getting indexes:', error);
+      return [];
+    }
+  }
+
+  async createVectorIndex(): Promise<void> {
+    if (!this.vectorsCollection || !this.database) {
+      throw new Error('Vectors collection or database not initialized');
+    }
+
+    const indexName = 'vectors_embedding_idx';
+    
+    try {
+      console.log('=== VECTOR INDEX DEBUG ===');
+      console.log('Checking for existing vector index...');
+      
+      let indexExists = false;
+      try {
+        const existingIndexes = await this.vectorsCollection.indexes();
+        console.log('Existing indexes:', JSON.stringify(existingIndexes));
+        indexExists = existingIndexes.indexes?.includes(indexName) ?? false;
+      } catch (indexCheckError) {
+        console.warn('Could not check existing indexes:', indexCheckError);
+      }
+      
+      if (indexExists) {
+        console.log(`Vector index '${indexName}' already exists`);
+        return;
+      }
+
+      // Check document count - vector index needs training data unless using lazy indexing
+      const countResult = await this.vectorsCollection.count();
+      const docCount = countResult.count ?? 0;
+      console.log(`Vectors collection has ${docCount} documents`);
+      
+      // Check if documents have embeddings
+      try {
+        const sampleQuery = `SELECT META().id, ARRAY_LENGTH(embedding) AS embLen FROM catalog.vectors LIMIT 3`;
+        const queryObj = await this.database.createQuery(sampleQuery);
+        const sampleResults = await queryObj.execute();
+        console.log('Sample documents with embeddings:');
+        sampleResults.forEach((row: any, idx: number) => {
+          console.log(`  ${idx + 1}. ${row.id}: embedding length = ${row.embLen ?? 'null'}`);
+        });
+      } catch (sampleError) {
+        console.log('Could not sample embeddings:', sampleError);
+      }
+      
+      // Use dimensions that match the embedding API (1536 for typical OpenAI/CLIP models)
+      // Use lazy indexing to avoid needing training data upfront
+      // With 22 docs, use 2-4 centroids (sqrt(22) ≈ 4.7)
+      console.log('Creating vector index on embedding field...');
+      console.log('  - Expression: embedding');
+      console.log('  - Dimensions: 1536');
+      console.log('  - Centroids: 2');  // Very low for small dataset
+      console.log('  - Metric: COSINE');
+      console.log('  - Encoding: SQ8');
+      console.log('  - isLazy: true (for async indexing)');
+      
+      const vectorIndex = new VectorIndex({
+        expression: 'embedding',
+        dimensions: 1536,
+        centroids: 2,  // Very low - need at least 25 * centroids = 50 vectors for training
+        metric: DistanceMetric.Cosine,
+        encoding: { type: 'scalarQuantizer', bits: ScalarQuantizerType.SQ8 },
+        isLazy: true,  // Enable lazy indexing - index will be trained when enough vectors are added
+      });
+      
+      const indexJson = vectorIndex.toJson();
+      console.log('VectorIndex JSON being sent to native:', JSON.stringify(indexJson, null, 2));
+      
+      console.log('Calling createIndex on collection...');
+      await this.vectorsCollection.createIndex(indexName, vectorIndex);
+      console.log(`Vector index '${indexName}' created successfully!`);
+    } catch (error: any) {
+      console.error('=== VECTOR INDEX ERROR ===');
+      console.error('Error type:', typeof error);
+      console.error('Error name:', error?.name);
+      console.error('Error message:', error?.message);
+      console.error('Error code:', error?.code);
+      console.error('Full error:', JSON.stringify(error, Object.getOwnPropertyNames(error), 2));
+      console.error('=== NOTE: Vector Search requires CouchbaseLite 3.3+ Enterprise AND the CouchbaseLiteVectorSearch extension ===');
+      throw error;
+    }
+  }
+
+  async ensureVectorIndex(): Promise<boolean> {
+    try {
+      await this.createVectorIndex();
+      return true;
+    } catch (error) {
+      console.error('Failed to ensure vector index:', error);
+      return false;
+    }
+  }
+
   async searchWithTestDoc(limit: number = 5): Promise<{ results: any[]; error?: string }> {
     const embedding = await this.getTestDocEmbedding();
     if (!embedding || embedding.length === 0) {
       return { results: [], error: 'No embedding found on test document. Generate one first.' };
+    }
+
+    try {
+      await this.ensureVectorIndex();
+    } catch (indexError) {
+      console.warn('Could not ensure vector index:', indexError);
     }
 
     console.log(`Searching with embedding: ${embedding.length} dimensions`);

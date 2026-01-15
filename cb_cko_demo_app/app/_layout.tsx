@@ -1,12 +1,14 @@
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { DatabaseProvider } from '../providers/DatabaseProvider';
+import { SettingsProvider } from '../providers/SettingsProvider';
 
 export default function RootLayout() {
   return (
-    <DatabaseProvider>
-      <StatusBar style="light" />
-      <Stack
+    <SettingsProvider>
+      <DatabaseProvider>
+        <StatusBar style="light" />
+        <Stack
         screenOptions={{
           headerStyle: { backgroundColor: '#ea2328' },
           headerTintColor: '#fff',
@@ -33,7 +35,12 @@ export default function RootLayout() {
           name="myitems" 
           options={{ title: 'My Items' }} 
         />
+        <Stack.Screen 
+          name="search" 
+          options={{ title: 'Visual Search' }} 
+        />
       </Stack>
-    </DatabaseProvider>
+      </DatabaseProvider>
+    </SettingsProvider>
   );
 }

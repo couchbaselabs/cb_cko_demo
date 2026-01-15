@@ -106,13 +106,13 @@ export default function HomeScreen() {
         </TouchableOpacity>
 
         <TouchableOpacity 
-          style={[styles.actionCard, styles.actionCardDisabled]} 
-          disabled
+          style={styles.actionCard} 
+          onPress={() => router.push('/search')}
         >
           <Text style={styles.actionIcon}>🔍</Text>
           <View style={styles.actionContent}>
             <Text style={styles.actionTitle}>Visual Search</Text>
-            <Text style={styles.actionSubtitle}>Coming in Run phase</Text>
+            <Text style={styles.actionSubtitle}>Find parts by photo</Text>
           </View>
           <Text style={styles.actionArrow}>→</Text>
         </TouchableOpacity>
