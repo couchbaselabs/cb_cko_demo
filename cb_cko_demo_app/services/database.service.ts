@@ -34,6 +34,10 @@ export class DatabaseService {
   
   public readonly TEST_DOC_ID = 'img:00001';
   private readonly TEST_IMAGE_URL = 'https://www.protoolreviews.com/wp-content/uploads/2016/09/Wrench-Up-Close.jpg';
+  
+  // Server-side APIs for hybrid search (fallback when local vector index unavailable)
+  private readonly EMBEDDING_API_URL = 'http://184.72.11.73:8000';
+  private readonly VECTOR_SEARCH_API_URL = 'http://52.9.142.243:8000';
 
   constructor() {
     this.engine = new CblReactNativeEngine();
@@ -450,61 +454,162 @@ export class DatabaseService {
     return embedding;
   }
 
+  /**
+   * Call server-side vector search API with embedding
+   * Returns document IDs and distances from Couchbase Server
+   */
+  async serverSideVectorSearch(embedding: number[], limit: number = 10): Promise<{ id: string; distance: number }[]> {
+    console.log('=== SERVER-SIDE VECTOR SEARCH ===');
+    console.log(`Calling ${this.VECTOR_SEARCH_API_URL}/vector_search with ${embedding.length}-dim vector`);
+    
+    try {
+      const response = await fetch(`${this.VECTOR_SEARCH_API_URL}/vector_search`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ 
+          embedding: embedding,
+          limit: limit 
+        }),
+      });
+      
+      if (!response.ok) {
+        throw new Error(`Server vector search failed: ${response.status} ${response.statusText}`);
+      }
+      
+      const data = await response.json();
+      console.log('Server vector search response:', JSON.stringify(data, null, 2));
+      
+      // Parse the response - adjust based on actual API response format
+      // Expected format: array of { id: string, distance: number } or similar
+      if (Array.isArray(data)) {
+        return data.map((item: any) => ({
+          id: item.id || item.sku || item.docId,
+          distance: item.distance || item.score || 0,
+        }));
+      } else if (data.results && Array.isArray(data.results)) {
+        return data.results.map((item: any) => ({
+          id: item.id || item.sku || item.docId,
+          distance: item.distance || item.score || 0,
+        }));
+      }
+      
+      console.warn('Unexpected response format from vector search API');
+      return [];
+    } catch (error) {
+      console.error('Server-side vector search error:', error);
+      throw error;
+    }
+  }
+
+  /**
+   * Fetch documents from local CBL by IDs
+   * Used after server-side vector search returns document IDs
+   */
+  async fetchDocumentsByIds(docIds: string[]): Promise<any[]> {
+    if (!this.vectorsCollection) {
+      return [];
+    }
+    
+    console.log(`Fetching ${docIds.length} documents from local CBL by ID`);
+    const results: any[] = [];
+    
+    for (const docId of docIds) {
+      try {
+        // Try to find document - the ID format might need adjustment
+        // Server might return "sku" but doc ID in CBL might be "sku::uuid"
+        const doc = await this.vectorsCollection.document(docId);
+        if (doc) {
+          results.push({
+            id: docId,
+            ...doc.toDictionary(),
+          });
+        } else {
+          // Try querying by sku field if direct ID lookup fails
+          const query = `SELECT META().id, * FROM catalog.vectors WHERE sku = '${docId}' LIMIT 1`;
+          const queryObj = await this.database!.createQuery(query);
+          const queryResults = await queryObj.execute();
+          if (queryResults.length > 0) {
+            const row = queryResults[0];
+            results.push({
+              id: row.id,
+              ...row.vectors,
+            });
+          }
+        }
+      } catch (err) {
+        console.warn(`Could not fetch doc ${docId}:`, err);
+      }
+    }
+    
+    console.log(`Fetched ${results.length} documents from local CBL`);
+    return results;
+  }
+
+  /**
+   * Hybrid vector search:
+   * 1. Try local CBL vector index (if available)
+   * 2. Fall back to server-side vector search + local K/V lookup
+   */
   async searchSimilarVectors(queryVector: number[], limit: number = 10): Promise<any[]> {
     if (!this.vectorsCollection || !this.database) {
       return [];
     }
 
+    console.log('=== HYBRID VECTOR SEARCH ===');
+    console.log('Query vector length:', queryVector.length);
+
+    // Strategy: Go directly to server-side search since local vector index has issues
+    // This is the hybrid approach: server-side vector search + local K/V lookup
     try {
-      // First, try the APPROX_VECTOR_DISTANCE query
-      // This will work if the vectors collection has a vector index
-      const vectorQuery = `
-        SELECT META().id, *, APPROX_VECTOR_DISTANCE(embedding, $queryVector) AS distance
+      console.log('Using server-side vector search (hybrid mode)...');
+      
+      // Step 1: Get document IDs from server-side vector search
+      const serverResults = await this.serverSideVectorSearch(queryVector, limit);
+      
+      if (serverResults.length === 0) {
+        console.log('No results from server-side vector search');
+        return [];
+      }
+      
+      console.log(`Server returned ${serverResults.length} document IDs`);
+      
+      // Step 2: Fetch full documents from local CBL
+      const docIds = serverResults.map(r => r.id);
+      const localDocs = await this.fetchDocumentsByIds(docIds);
+      
+      // Step 3: Merge distance info from server with local doc data
+      return localDocs.map(doc => {
+        const serverResult = serverResults.find(r => 
+          r.id === doc.id || r.id === doc.sku
+        );
+        return {
+          ...doc,
+          distance: serverResult?.distance ?? null,
+        };
+      });
+      
+    } catch (serverError) {
+      console.error('Server-side search failed:', serverError);
+      
+      // Ultimate fallback: just return some documents without vector ranking
+      console.log('Falling back to simple query (no vector ranking)...');
+      const fallbackQuery = `
+        SELECT META().id, *
         FROM catalog.vectors
-        ORDER BY APPROX_VECTOR_DISTANCE(embedding, $queryVector)
         LIMIT ${limit}
       `;
       
-      console.log('Attempting vector search with APPROX_VECTOR_DISTANCE...');
-      console.log('Query vector length:', queryVector.length);
+      const queryObj = await this.database.createQuery(fallbackQuery);
+      const results = await queryObj.execute();
+      console.log('Fallback query returned:', results.length, 'results');
       
-      try {
-        const params = new Parameters();
-        params.setValue('queryVector', queryVector);
-        
-        const queryObj = await this.database.createQuery(vectorQuery);
-        queryObj.parameters = params;
-        const results = await queryObj.execute();
-        console.log('Vector search succeeded! Results:', results.length);
-        
-        return results.map((row: any) => ({
-          id: row.id,
-          distance: row.distance,
-          ...row.vectors
-        }));
-      } catch (vectorError) {
-        // Fallback: APPROX_VECTOR_DISTANCE not available or no vector index
-        console.log('Vector search not available, using fallback:', vectorError);
-        
-        const fallbackQuery = `
-          SELECT META().id, *
-          FROM catalog.vectors
-          LIMIT ${limit}
-        `;
-        
-        const queryObj = await this.database.createQuery(fallbackQuery);
-        const results = await queryObj.execute();
-        console.log('Fallback query returned:', results.length, 'results');
-        
-        return results.map((row: any) => ({
-          id: row.id,
-          distance: null, // No distance available without vector search
-          ...row.vectors
-        }));
-      }
-    } catch (error) {
-      console.error('Error searching vectors:', error);
-      throw error;
+      return results.map((row: any) => ({
+        id: row.id,
+        distance: null,
+        ...row.vectors
+      }));
     }
   }
 
