@@ -445,10 +445,10 @@ export class DatabaseService {
     }
   }
 
-  generateMockEmbedding(seed: string): number[] {
-    // Use 1536 dimensions to match the embedding API
-    const embedding = new Array(1536).fill(0);
-    for (let i = 0; i < 1536; i++) {
+  generateMockEmbedding(seed: string, dimensions: number = 1536): number[] {
+    // Generate deterministic mock embedding based on seed
+    const embedding = new Array(dimensions).fill(0);
+    for (let i = 0; i < dimensions; i++) {
       embedding[i] = Math.sin(seed.charCodeAt(i % seed.length) + i) * 0.5;
     }
     return embedding;

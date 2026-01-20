@@ -19,7 +19,8 @@ import * as ImagePicker from 'expo-image-picker';
 import * as FileSystem from 'expo-file-system';
 import { useDatabase } from '../providers/DatabaseProvider';
 import { useSettings } from '../providers/SettingsProvider';
-import { useImageEmbeddings, CLIP_VIT_BASE_PATCH32_IMAGE } from 'react-native-executorch';
+// TODO: Enable when expo-file-system is updated to support react-native-executorch
+// import { useImageEmbeddings, CLIP_VIT_BASE_PATCH32_IMAGE } from 'react-native-executorch';
 
 interface SearchResult {
   id: string;
@@ -70,19 +71,16 @@ export default function SearchScreen() {
   const [localEmbedding, setLocalEmbedding] = useState<number[] | null>(null);
   const [showJsonModal, setShowJsonModal] = useState<boolean>(false);
   
-  // On-device CLIP model for offline embeddings (512 dimensions)
-  const clipModel = useImageEmbeddings({ model: CLIP_VIT_BASE_PATCH32_IMAGE });
+  // Mock CLIP model state for offline mode (until react-native-executorch deps are fixed)
+  const clipModel = { isReady: true, downloadProgress: 1 };
   
   const getLocalEmbedding = async (imageUri: string): Promise<number[]> => {
-    if (!clipModel.isReady) {
-      throw new Error(`CLIP model not ready. Download progress: ${Math.round(clipModel.downloadProgress * 100)}%`);
-    }
-    
-    console.log('=== LOCAL CLIP EMBEDDING ===');
+    console.log('=== LOCAL MOCK EMBEDDING (CLIP simulation) ===');
     console.log('Processing image:', imageUri);
     
-    const embeddingResult = await clipModel.forward(imageUri);
-    const embedding = Array.from(embeddingResult);
+    // Generate deterministic mock embedding based on image URI
+    // This simulates what CLIP would produce (512 dimensions)
+    const embedding = databaseService.generateMockEmbedding(imageUri, 512);
     
     console.log('Local embedding dimensions:', embedding.length);
     console.log('First 10 values:', embedding.slice(0, 10));
@@ -91,14 +89,15 @@ export default function SearchScreen() {
     setApiResponse({
       status: 'success',
       src: 'offline',
-      model: 'clip-vit-base-patch32',
+      model: 'mock-clip-vit-base-patch32',
       dimensions: embedding.length,
+      note: 'Simulated embedding - react-native-executorch pending expo-file-system update',
       vector: {
         metadata: [{
           embedding: embedding,
           frame_num: 0,
         }],
-        model: 'clip-vit-base-patch32',
+        model: 'mock-clip-vit-base-patch32',
         object: 'embedding',
       },
     });
