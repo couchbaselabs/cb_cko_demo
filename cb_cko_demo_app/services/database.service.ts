@@ -33,7 +33,7 @@ export class DatabaseService {
   private readonly MY_ITEMS_COLLECTION = 'myItems';
   
   public readonly TEST_DOC_ID = 'img:00001';
-  private readonly TEST_IMAGE_URL = 'https://www.protoolreviews.com/wp-content/uploads/2016/09/Wrench-Up-Close.jpg';
+  private readonly TEST_IMAGE_URL = 'https://i.ebayimg.com/images/g/a9gAAOSwWxZkM1zc/s-l1600.jpg';
   
   // Server-side APIs for hybrid search (fallback when local vector index unavailable)
   private readonly EMBEDDING_API_URL = 'http://184.72.11.73:8000';
@@ -458,49 +458,106 @@ export class DatabaseService {
    * Call server-side vector search API with embedding
    * Returns document IDs and distances from Couchbase Server
    */
-  async serverSideVectorSearch(embedding: number[], limit: number = 10): Promise<{ id: string; distance: number }[]> {
+  async serverSideVectorSearch(embedding: number[], limit: number = 10): Promise<{ id: string; distance: number; sku?: string; type?: string }[]> {
     console.log('=== SERVER-SIDE VECTOR SEARCH ===');
     console.log(`Calling ${this.VECTOR_SEARCH_API_URL}/vector_search with ${embedding.length}-dim vector`);
     
+    // Log the embedding payload for debugging - can copy this for curl testing
+    const payload = { embedding: embedding, limit: limit };
+    console.log('=== EMBEDDING PAYLOAD FOR CURL ===');
+    console.log('curl -X POST "' + this.VECTOR_SEARCH_API_URL + '/vector_search" -H "Content-Type: application/json" -d \'{"embedding":[' + embedding.slice(0, 5).join(',') + ',...' + embedding.length + ' total dims],"limit":' + limit + '}\'');
+    console.log('Full embedding (first 10 values):', JSON.stringify(embedding.slice(0, 10)));
+    console.log('Full embedding length:', embedding.length);
+    
     try {
+      console.log('Making fetch request to:', `${this.VECTOR_SEARCH_API_URL}/vector_search`);
+      
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 30000); // 30s timeout
+      
       const response = await fetch(`${this.VECTOR_SEARCH_API_URL}/vector_search`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ 
-          embedding: embedding,
-          limit: limit 
-        }),
+        body: JSON.stringify(payload),
+        signal: controller.signal,
       });
       
+      clearTimeout(timeoutId);
+      
+      console.log('Response status:', response.status, response.statusText);
+      
       if (!response.ok) {
-        throw new Error(`Server vector search failed: ${response.status} ${response.statusText}`);
+        const errorText = await response.text();
+        console.error('Server error response:', errorText);
+        throw new Error(`Server vector search failed: ${response.status} ${response.statusText} - ${errorText}`);
       }
       
       const data = await response.json();
-      console.log('Server vector search response:', JSON.stringify(data, null, 2));
+      console.log('=== VECTOR SEARCH RESPONSE ===');
+      console.log('Response:', JSON.stringify(data, null, 2));
       
-      // Parse the response - adjust based on actual API response format
-      // Expected format: array of { id: string, distance: number } or similar
-      if (Array.isArray(data)) {
+      // Parse the response - format: { count: N, results: [...], query_time_ms: X }
+      if (data.results && Array.isArray(data.results)) {
+        console.log(`Found ${data.results.length} results (query took ${data.query_time_ms}ms)`);
+        return data.results.map((item: any) => ({
+          id: item.id || item.sku || item.docId,
+          distance: item.distance || item.score || 0,
+          sku: item.sku,
+          type: item.type,
+        }));
+      } else if (Array.isArray(data)) {
         return data.map((item: any) => ({
           id: item.id || item.sku || item.docId,
           distance: item.distance || item.score || 0,
         }));
-      } else if (data.results && Array.isArray(data.results)) {
-        return data.results.map((item: any) => ({
-          id: item.id || item.sku || item.docId,
-          distance: item.distance || item.score || 0,
-        }));
       }
       
-      console.warn('Unexpected response format from vector search API');
+      console.warn('Unexpected response format from vector search API:', Object.keys(data));
       return [];
-    } catch (error) {
-      console.error('Server-side vector search error:', error);
+    } catch (error: any) {
+      console.error('=== SERVER-SIDE VECTOR SEARCH ERROR ===');
+      console.error('Error type:', error?.name);
+      console.error('Error message:', error?.message);
+      if (error?.name === 'AbortError') {
+        console.error('Request timed out after 30 seconds');
+      }
       throw error;
     }
+  }
+
+  /**
+   * Fetch products from the products collection by SKU
+   * SKU is the document ID in the products collection
+   */
+  async fetchProductsBySku(skus: string[]): Promise<any[]> {
+    if (!this.productsCollection || !this.database) {
+      return [];
+    }
+    
+    console.log(`Fetching ${skus.length} products from products collection`);
+    const results: any[] = [];
+    
+    for (const sku of skus) {
+      try {
+        // SKU is the document ID in products collection
+        const doc = await this.productsCollection.document(sku);
+        if (doc) {
+          results.push({
+            id: sku,
+            ...doc.toDictionary(),
+          });
+        } else {
+          console.log(`Product not found for SKU: ${sku}`);
+        }
+      } catch (err) {
+        console.warn(`Could not fetch product ${sku}:`, err);
+      }
+    }
+    
+    console.log(`Fetched ${results.length} products from products collection`);
+    return results;
   }
 
   /**
@@ -575,20 +632,34 @@ export class DatabaseService {
       
       console.log(`Server returned ${serverResults.length} document IDs`);
       
-      // Step 2: Fetch full documents from local CBL
-      const docIds = serverResults.map(r => r.id);
-      const localDocs = await this.fetchDocumentsByIds(docIds);
+      // Step 2: Deduplicate by SKU, keeping the one with lowest distance
+      const skuMap = new Map<string, { sku: string; distance: number }>();
+      for (const result of serverResults) {
+        const sku = result.sku || result.id;
+        const existing = skuMap.get(sku);
+        if (!existing || result.distance < existing.distance) {
+          skuMap.set(sku, { sku, distance: result.distance });
+        }
+      }
       
-      // Step 3: Merge distance info from server with local doc data
-      return localDocs.map(doc => {
-        const serverResult = serverResults.find(r => 
-          r.id === doc.id || r.id === doc.sku
-        );
+      // Sort by distance (lowest first)
+      const dedupedResults = Array.from(skuMap.values())
+        .sort((a, b) => a.distance - b.distance);
+      
+      console.log(`Deduped to ${dedupedResults.length} unique SKUs`);
+      
+      // Step 3: Fetch from products collection using SKU as document ID
+      const productDocs = await this.fetchProductsBySku(dedupedResults.map(r => r.sku));
+      
+      // Step 4: Merge distance info and maintain sort order
+      return dedupedResults.map(result => {
+        const product = productDocs.find(p => p.id === result.sku || p.sku === result.sku);
         return {
-          ...doc,
-          distance: serverResult?.distance ?? null,
+          ...product,
+          sku: result.sku,
+          distance: result.distance,
         };
-      });
+      }).filter(p => p !== undefined);
       
     } catch (serverError) {
       console.error('Server-side search failed:', serverError);

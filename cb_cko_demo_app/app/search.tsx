@@ -34,7 +34,7 @@ interface SearchResult {
 
 type SearchState = 'idle' | 'image_selected' | 'generating' | 'searching' | 'results';
 
-const TEST_IMAGE_URL = 'https://www.protoolreviews.com/wp-content/uploads/2016/09/Wrench-Up-Close.jpg';
+const TEST_IMAGE_URL = 'https://i.ebayimg.com/images/g/a9gAAOSwWxZkM1zc/s-l1600.jpg';
 const EMBEDDING_API_URL = 'http://184.72.11.73:8000';
 
 interface EmbeddingResponse {
@@ -91,7 +91,14 @@ export default function SearchScreen() {
           throw new Error('Invalid API response');
         }
         
-        return data.vector.metadata[0].embedding;
+        const embedding = data.vector.metadata[0].embedding;
+        console.log('=== EMBEDDING FROM URL API ===');
+        console.log('Embedding dimensions:', embedding.length);
+        console.log('=== FULL EMBEDDING JSON (copy for curl) ===');
+        console.log(JSON.stringify({ embedding: embedding, limit: 5 }));
+        console.log('=== END EMBEDDING ===');
+        
+        return embedding;
       } else {
         console.log('Uploading file for embedding:', imageUri);
         const fileInfo = await FileSystem.getInfoAsync(imageUri);
@@ -122,7 +129,14 @@ export default function SearchScreen() {
           throw new Error('Invalid API response');
         }
         
-        return data.vector.metadata[0].embedding;
+        const embedding = data.vector.metadata[0].embedding;
+        console.log('=== EMBEDDING FROM FILE UPLOAD API ===');
+        console.log('Embedding dimensions:', embedding.length);
+        console.log('=== FULL EMBEDDING JSON (copy for curl) ===');
+        console.log(JSON.stringify({ embedding: embedding, limit: 5 }));
+        console.log('=== END EMBEDDING ===');
+        
+        return embedding;
       }
     } catch (error) {
       console.error('Embedding API error:', error);
@@ -329,7 +343,7 @@ export default function SearchScreen() {
               </TouchableOpacity>
             </View>
             <TouchableOpacity style={styles.testImageButton} onPress={useTestImage}>
-              <Text style={styles.testImageButtonText}>🔧 Use Test Image (Wrench)</Text>
+              <Text style={styles.testImageButtonText}>🔧 Use Test Image (Disposal Coupling)</Text>
             </TouchableOpacity>
           </>
         ) : null}
