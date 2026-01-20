@@ -797,6 +797,11 @@ export class DatabaseService {
   }
 
   async ensureVectorIndex(): Promise<boolean> {
+    // DISABLED: CBL 3.2 doesn't support vector indexes
+    // Vector search is handled server-side via hybrid mode
+    console.log('Vector index creation disabled - using server-side search');
+    return false;
+    /*
     try {
       await this.createVectorIndex();
       return true;
@@ -804,6 +809,7 @@ export class DatabaseService {
       console.error('Failed to ensure vector index:', error);
       return false;
     }
+    */
   }
 
   async searchWithTestDoc(limit: number = 5): Promise<{ results: any[]; error?: string }> {

@@ -19,6 +19,7 @@ import * as ImagePicker from 'expo-image-picker';
 import * as FileSystem from 'expo-file-system';
 import { useDatabase } from '../providers/DatabaseProvider';
 import { useSettings } from '../providers/SettingsProvider';
+import { useImageEmbeddings, CLIP_VIT_BASE_PATCH32_IMAGE } from 'react-native-executorch';
 
 interface SearchResult {
   id: string;
@@ -68,6 +69,42 @@ export default function SearchScreen() {
   const [apiResponse, setApiResponse] = useState<any>(null);
   const [localEmbedding, setLocalEmbedding] = useState<number[] | null>(null);
   const [showJsonModal, setShowJsonModal] = useState<boolean>(false);
+  
+  // On-device CLIP model for offline embeddings (512 dimensions)
+  const clipModel = useImageEmbeddings({ model: CLIP_VIT_BASE_PATCH32_IMAGE });
+  
+  const getLocalEmbedding = async (imageUri: string): Promise<number[]> => {
+    if (!clipModel.isReady) {
+      throw new Error(`CLIP model not ready. Download progress: ${Math.round(clipModel.downloadProgress * 100)}%`);
+    }
+    
+    console.log('=== LOCAL CLIP EMBEDDING ===');
+    console.log('Processing image:', imageUri);
+    
+    const embeddingResult = await clipModel.forward(imageUri);
+    const embedding = Array.from(embeddingResult);
+    
+    console.log('Local embedding dimensions:', embedding.length);
+    console.log('First 10 values:', embedding.slice(0, 10));
+    
+    // Set API response for display (offline format)
+    setApiResponse({
+      status: 'success',
+      src: 'offline',
+      model: 'clip-vit-base-patch32',
+      dimensions: embedding.length,
+      vector: {
+        metadata: [{
+          embedding: embedding,
+          frame_num: 0,
+        }],
+        model: 'clip-vit-base-patch32',
+        object: 'embedding',
+      },
+    });
+    
+    return embedding;
+  };
 
   const getEmbeddingFromAPI = async (imageUri: string): Promise<number[]> => {
     try {
@@ -199,6 +236,7 @@ export default function SearchScreen() {
       setLocalEmbedding(null);
       
       if (useBackupAPI) {
+        // Online mode: Use REST API for embeddings (1536 dims)
         setEmbeddingInfo('Calling API for embedding...');
         try {
           embedding = await getEmbeddingFromAPI(selectedImage);
@@ -211,10 +249,29 @@ export default function SearchScreen() {
           setEmbeddingInfo(`Mock Embedding: ${embedding.length} dimensions`);
         }
       } else {
-        setEmbeddingInfo('Generating local embedding...');
-        embedding = databaseService.generateMockEmbedding(selectedImage);
-        setLocalEmbedding(embedding);
-        setEmbeddingInfo(`Local Embedding: ${embedding.length} dimensions`);
+        // Offline mode: Use on-device CLIP model (512 dims)
+        if (!clipModel.isReady) {
+          const progress = Math.round(clipModel.downloadProgress * 100);
+          setEmbeddingInfo(`Downloading CLIP model... ${progress}%`);
+          Alert.alert(
+            'Model Loading',
+            `CLIP model is ${clipModel.downloadProgress < 1 ? `downloading (${progress}%)` : 'loading'}. Please wait and try again.`
+          );
+          setSearchState('image_selected');
+          return;
+        }
+        
+        setEmbeddingInfo('Generating local CLIP embedding...');
+        try {
+          embedding = await getLocalEmbedding(selectedImage);
+          setLocalEmbedding(embedding);
+          setEmbeddingInfo(`Local CLIP Embedding: ${embedding.length} dimensions`);
+        } catch (localError) {
+          console.error('Local embedding failed:', localError);
+          Alert.alert('Local Embedding Error', String(localError));
+          setSearchState('image_selected');
+          return;
+        }
       }
       
       setSearchState('searching');
@@ -315,6 +372,15 @@ export default function SearchScreen() {
               ? '🌐 Online Mode' 
               : '📱 Offline Mode'}
           </Text>
+          {!useBackupAPI && (
+            <Text style={styles.modelStatus}>
+              {clipModel.isReady 
+                ? '✅ CLIP Model Ready' 
+                : clipModel.downloadProgress < 1
+                  ? `⏳ Downloading: ${Math.round(clipModel.downloadProgress * 100)}%`
+                  : '⏳ Loading model...'}
+            </Text>
+          )}
         </View>
 
         {/* Image Preview */}
@@ -585,6 +651,11 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '600',
     color: '#333',
+  },
+  modelStatus: {
+    fontSize: 12,
+    color: '#666',
+    marginTop: 4,
   },
   imageContainer: {
     backgroundColor: '#fff',
