@@ -32,6 +32,7 @@ export default function ProductsScreen() {
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [modalVisible, setModalVisible] = useState<boolean>(false);
+  const [enlargedImage, setEnlargedImage] = useState<string | null>(null);
 
   const fetchProducts = useCallback(async () => {
     if (!isInitialized) return;
@@ -186,19 +187,20 @@ export default function ProductsScreen() {
         {/* Images Gallery */}
         {images && images.length > 0 && (
           <View style={styles.section}>
-            <Text style={styles.sectionTitle}>Images</Text>
+            <Text style={styles.sectionTitle}>Images (tap to enlarge)</Text>
             <ScrollView 
               horizontal 
               showsHorizontalScrollIndicator={false}
               style={styles.imagesScroll}
             >
               {images.map((imageUrl, index) => (
-                <Image
-                  key={index}
-                  source={{ uri: imageUrl }}
-                  style={styles.galleryImage}
-                  resizeMode="cover"
-                />
+                <TouchableOpacity key={index} onPress={() => setEnlargedImage(imageUrl)}>
+                  <Image
+                    source={{ uri: imageUrl }}
+                    style={styles.galleryImage}
+                    resizeMode="cover"
+                  />
+                </TouchableOpacity>
               ))}
             </ScrollView>
           </View>
@@ -308,6 +310,31 @@ export default function ProductsScreen() {
             {renderDocumentDetail()}
           </View>
         </View>
+      </Modal>
+
+      {/* Enlarged Image Modal */}
+      <Modal
+        animationType="fade"
+        transparent={true}
+        visible={!!enlargedImage}
+        onRequestClose={() => setEnlargedImage(null)}
+      >
+        <TouchableOpacity 
+          style={styles.enlargedImageOverlay} 
+          activeOpacity={1}
+          onPress={() => setEnlargedImage(null)}
+        >
+          <View style={styles.enlargedImageContainer}>
+            {enlargedImage && (
+              <Image
+                source={{ uri: enlargedImage }}
+                style={styles.enlargedImage}
+                resizeMode="contain"
+              />
+            )}
+            <Text style={styles.enlargedImageHint}>Tap anywhere to close</Text>
+          </View>
+        </TouchableOpacity>
       </Modal>
     </View>
   );
@@ -573,5 +600,28 @@ const styles = StyleSheet.create({
     backgroundColor: '#f0f0f0',
     padding: 8,
     borderRadius: 4,
+  },
+  enlargedImageOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.9)',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  enlargedImageContainer: {
+    width: '100%',
+    height: '100%',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 20,
+  },
+  enlargedImage: {
+    width: '100%',
+    height: '80%',
+  },
+  enlargedImageHint: {
+    color: '#fff',
+    fontSize: 14,
+    marginTop: 20,
+    opacity: 0.7,
   },
 });

@@ -70,6 +70,46 @@ export default function SearchScreen() {
   const [apiResponse, setApiResponse] = useState<any>(null);
   const [localEmbedding, setLocalEmbedding] = useState<number[] | null>(null);
   const [showJsonModal, setShowJsonModal] = useState<boolean>(false);
+  const [resultHistory, setResultHistory] = useState<SearchResult[]>([]);
+  const [enlargedImage, setEnlargedImage] = useState<string | null>(null);
+  
+  // Handler to view a related product (e.g., from required_kit)
+  const handleViewRelatedProduct = async (productId: string) => {
+    try {
+      const product = await databaseService.getDocumentById('products', productId);
+      if (product) {
+        // Push current result to history before navigating
+        if (selectedResult) {
+          setResultHistory(prev => [...prev, selectedResult]);
+        }
+        setSelectedResult({
+          id: productId,
+          ...product,
+          distance: null,
+        });
+      } else {
+        Alert.alert('Not Found', `Product ${productId} not found in local database.`);
+      }
+    } catch (error) {
+      console.error('Error fetching related product:', error);
+      Alert.alert('Error', 'Could not load product details.');
+    }
+  };
+  
+  // Handler to go back to previous product
+  const handleBackToProduct = () => {
+    if (resultHistory.length > 0) {
+      const previousResult = resultHistory[resultHistory.length - 1];
+      setResultHistory(prev => prev.slice(0, -1));
+      setSelectedResult(previousResult);
+    }
+  };
+  
+  // Close modal and clear history
+  const handleCloseModal = () => {
+    setShowDetailModal(false);
+    setResultHistory([]);
+  };
   
   // Mock CLIP model state for offline mode (until react-native-executorch deps are fixed)
   const clipModel = { isReady: true, downloadProgress: 1 };
@@ -312,8 +352,10 @@ export default function SearchScreen() {
   };
 
   const renderResult = ({ item, index }: { item: SearchResult; index: number }) => {
-    const itemImage = item.image_url;
-    const itemName = item.sku || item.model || item.id;
+    // Get first available image from images array or image_url
+    const itemImage = item.images?.[0] || item.image_url;
+    const itemName = item.name || item.model;
+    const itemSku = item.sku || item.product_id || item.id;
     
     return (
       <TouchableOpacity 
@@ -331,8 +373,11 @@ export default function SearchScreen() {
           </View>
         )}
         <View style={styles.resultInfo}>
-          <Text style={styles.resultName} numberOfLines={2}>{itemName}</Text>
-          {item.type && (
+          {itemName && (
+            <Text style={styles.resultName} numberOfLines={2}>{itemName}</Text>
+          )}
+          <Text style={styles.resultSku} numberOfLines={1}>{itemSku}</Text>
+          {item.type && typeof item.type === 'string' && (
             <Text style={styles.resultMeta}>{item.type}</Text>
           )}
           {item.distance != null && (
@@ -362,24 +407,6 @@ export default function SearchScreen() {
         <View style={styles.header}>
           <Text style={styles.title}>Visual Search</Text>
           <Text style={styles.subtitle}>Snap a photo to find matching parts</Text>
-        </View>
-
-        {/* Mode Indicator */}
-        <View style={[styles.modeIndicator, useBackupAPI ? styles.modeOnline : styles.modeOffline]}>
-          <Text style={styles.modeText}>
-            {useBackupAPI 
-              ? '🌐 Online Mode' 
-              : '📱 Offline Mode'}
-          </Text>
-          {!useBackupAPI && (
-            <Text style={styles.modelStatus}>
-              {clipModel.isReady 
-                ? '✅ CLIP Model Ready' 
-                : clipModel.downloadProgress < 1
-                  ? `⏳ Downloading: ${Math.round(clipModel.downloadProgress * 100)}%`
-                  : '⏳ Loading model...'}
-            </Text>
-          )}
         </View>
 
         {/* Image Preview */}
@@ -477,14 +504,6 @@ export default function SearchScreen() {
           </View>
         )}
 
-        {/* Note about mode */}
-        <View style={styles.noteContainer}>
-          <Text style={styles.noteText}>
-            {useBackupAPI 
-              ? '🌐 Online: Embeddings via REST API → Vector search in Couchbase Lite'
-              : '📱 Offline: Local embeddings → Vector search in Couchbase Lite'}
-          </Text>
-        </View>
       </ScrollView>
 
       {/* Item Detail Modal */}
@@ -492,65 +511,137 @@ export default function SearchScreen() {
         animationType="slide"
         transparent={true}
         visible={showDetailModal}
-        onRequestClose={() => setShowDetailModal(false)}
+        onRequestClose={handleCloseModal}
       >
         <View style={styles.modalOverlay}>
           <View style={styles.modalContent}>
             <View style={styles.modalHeader}>
+              {resultHistory.length > 0 ? (
+                <TouchableOpacity onPress={handleBackToProduct} style={styles.backButton}>
+                  <Text style={styles.backButtonText}>‹ Back</Text>
+                </TouchableOpacity>
+              ) : (
+                <View style={styles.backButtonPlaceholder} />
+              )}
               <Text style={styles.modalTitle}>Item Details</Text>
-              <TouchableOpacity onPress={() => setShowDetailModal(false)}>
+              <TouchableOpacity onPress={handleCloseModal}>
                 <Text style={styles.closeButton}>✕</Text>
               </TouchableOpacity>
             </View>
             
             {selectedResult && (
               <ScrollView style={styles.detailScroll} showsVerticalScrollIndicator={false}>
-                {/* Image */}
-                {selectedResult.image_url && (
-                  <Image 
-                    source={{ uri: selectedResult.image_url }} 
-                    style={styles.detailMainImage}
-                    resizeMode="contain"
-                  />
-                )}
-                
-                {/* Name/SKU */}
+                {/* Product Name */}
                 <Text style={styles.detailName}>
-                  {selectedResult.sku || selectedResult.model || selectedResult.id}
+                  {selectedResult.name || selectedResult.sku || selectedResult.model || selectedResult.id}
                 </Text>
                 
-                {/* Type Badge */}
-                {selectedResult.type && (
-                  <View style={styles.categoryBadge}>
-                    <Text style={styles.categoryBadgeText}>{selectedResult.type}</Text>
+                {/* Category / Type Badges */}
+                <View style={styles.tagContainer}>
+                  {selectedResult.type && typeof selectedResult.type === 'string' && (
+                    <View style={styles.categoryBadge}>
+                      <Text style={styles.categoryBadgeText}>{selectedResult.type}</Text>
+                    </View>
+                  )}
+                  {selectedResult.category && typeof selectedResult.category === 'string' && (
+                    <View style={[styles.categoryBadge, styles.categoryBadgeSecondary]}>
+                      <Text style={styles.categoryBadgeTextSecondary}>{selectedResult.category}</Text>
+                    </View>
+                  )}
+                </View>
+
+                {/* Images Gallery */}
+                {(selectedResult.images?.length > 0 || selectedResult.image_url) && (
+                  <View style={styles.specsSection}>
+                    <Text style={styles.specsSectionTitle}>Images (tap to enlarge)</Text>
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.imagesScroll}>
+                      {selectedResult.images?.map((imageUrl: string, index: number) => (
+                        <TouchableOpacity key={index} onPress={() => setEnlargedImage(imageUrl)}>
+                          <Image
+                            source={{ uri: imageUrl }}
+                            style={styles.galleryImage}
+                            resizeMode="cover"
+                          />
+                        </TouchableOpacity>
+                      )) || (
+                        selectedResult.image_url && (
+                          <TouchableOpacity onPress={() => setEnlargedImage(selectedResult.image_url!)}>
+                            <Image
+                              source={{ uri: selectedResult.image_url }}
+                              style={styles.galleryImage}
+                              resizeMode="cover"
+                            />
+                          </TouchableOpacity>
+                        )
+                      )}
+                    </ScrollView>
+                  </View>
+                )}
+
+                {/* Description */}
+                {selectedResult.description && (
+                  <View style={styles.specsSection}>
+                    <Text style={styles.specsSectionTitle}>Description</Text>
+                    <Text style={styles.descriptionText}>{selectedResult.description}</Text>
+                  </View>
+                )}
+
+                {/* Specifications */}
+                {selectedResult.specs && Object.keys(selectedResult.specs).length > 0 && (
+                  <View style={styles.specsSection}>
+                    <Text style={styles.specsSectionTitle}>Specifications</Text>
+                    {Object.entries(selectedResult.specs).map(([key, value]) => {
+                      const displayValue = typeof value === 'object' && value !== null 
+                        ? JSON.stringify(value) 
+                        : String(value);
+                      return (
+                        <View key={key} style={styles.specRow}>
+                          <Text style={styles.specLabel}>{key.replace(/_/g, ' ').replace(/\b\w/g, l => l.toUpperCase())}</Text>
+                          <Text style={styles.specValue}>{displayValue}</Text>
+                        </View>
+                      );
+                    })}
+                  </View>
+                )}
+
+                {/* Required Kit */}
+                {selectedResult.required_kit && selectedResult.required_kit.length > 0 && (
+                  <View style={styles.specsSection}>
+                    <Text style={styles.specsSectionTitle}>Required Kit</Text>
+                    {selectedResult.required_kit.map((kitItem: any, index: number) => {
+                      const displayText = typeof kitItem === 'object' && kitItem !== null
+                        ? (kitItem.target_sku || kitItem.sku || kitItem.id || JSON.stringify(kitItem))
+                        : String(kitItem);
+                      const productId = typeof kitItem === 'object' && kitItem !== null
+                        ? (kitItem.target_sku || kitItem.sku || kitItem.id)
+                        : kitItem;
+                      return (
+                        <TouchableOpacity 
+                          key={index} 
+                          style={styles.relatedProductRow}
+                          onPress={() => productId && handleViewRelatedProduct(productId)}
+                        >
+                          <Text style={styles.relatedProductText}>{displayText}</Text>
+                          <Text style={styles.relatedProductArrow}>›</Text>
+                        </TouchableOpacity>
+                      );
+                    })}
                   </View>
                 )}
                 
-                {/* Info Section */}
+                {/* Search Info */}
                 <View style={styles.specsSection}>
-                  <Text style={styles.specsSectionTitle}>Information</Text>
+                  <Text style={styles.specsSectionTitle}>Search Info</Text>
                   {selectedResult.sku && (
                     <View style={styles.specRow}>
                       <Text style={styles.specLabel}>SKU</Text>
                       <Text style={styles.specValue}>{selectedResult.sku}</Text>
                     </View>
                   )}
-                  {selectedResult.model && (
+                  {selectedResult.distance != null && (
                     <View style={styles.specRow}>
-                      <Text style={styles.specLabel}>Model</Text>
-                      <Text style={styles.specValue}>{selectedResult.model}</Text>
-                    </View>
-                  )}
-                  {selectedResult.type && (
-                    <View style={styles.specRow}>
-                      <Text style={styles.specLabel}>Type</Text>
-                      <Text style={styles.specValue}>{selectedResult.type}</Text>
-                    </View>
-                  )}
-                  {selectedResult.embedding && (
-                    <View style={styles.specRow}>
-                      <Text style={styles.specLabel}>Embedding</Text>
-                      <Text style={styles.specValue}>{selectedResult.embedding.length} dims</Text>
+                      <Text style={styles.specLabel}>Similarity</Text>
+                      <Text style={styles.specValue}>{((1 - selectedResult.distance) * 100).toFixed(1)}%</Text>
                     </View>
                   )}
                   {selectedResult.distance != null && (
@@ -562,7 +653,10 @@ export default function SearchScreen() {
                 </View>
                 
                 {/* Document ID */}
-                <Text style={styles.detailDocId}>ID: {selectedResult.id}</Text>
+                <View style={styles.specsSection}>
+                  <Text style={styles.specsSectionTitle}>Document ID</Text>
+                  <Text style={styles.detailDocId}>{selectedResult.id}</Text>
+                </View>
               </ScrollView>
             )}
           </View>
@@ -601,6 +695,31 @@ export default function SearchScreen() {
             </ScrollView>
           </View>
         </View>
+      </Modal>
+
+      {/* Enlarged Image Modal */}
+      <Modal
+        animationType="fade"
+        transparent={true}
+        visible={!!enlargedImage}
+        onRequestClose={() => setEnlargedImage(null)}
+      >
+        <TouchableOpacity 
+          style={styles.enlargedImageOverlay} 
+          activeOpacity={1}
+          onPress={() => setEnlargedImage(null)}
+        >
+          <View style={styles.enlargedImageContainer}>
+            {enlargedImage && (
+              <Image
+                source={{ uri: enlargedImage }}
+                style={styles.enlargedImage}
+                resizeMode="contain"
+              />
+            )}
+            <Text style={styles.enlargedImageHint}>Tap anywhere to close</Text>
+          </View>
+        </TouchableOpacity>
       </Modal>
     </View>
   );
@@ -836,6 +955,12 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: '#333',
   },
+  resultSku: {
+    fontSize: 12,
+    color: '#666',
+    fontFamily: 'monospace',
+    marginTop: 2,
+  },
   resultArrow: {
     fontSize: 24,
     color: '#ccc',
@@ -906,6 +1031,17 @@ const styles = StyleSheet.create({
     color: '#999',
     padding: 4,
   },
+  backButton: {
+    padding: 4,
+  },
+  backButtonText: {
+    fontSize: 16,
+    color: '#ea2328',
+    fontWeight: '600',
+  },
+  backButtonPlaceholder: {
+    width: 50,
+  },
   detailScroll: {
     padding: 16,
   },
@@ -922,21 +1058,32 @@ const styles = StyleSheet.create({
     color: '#333',
     marginBottom: 12,
   },
+  tagContainer: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginBottom: 16,
+  },
   categoryBadge: {
     backgroundColor: '#ea2328',
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 16,
-    alignSelf: 'flex-start',
-    marginBottom: 16,
+  },
+  categoryBadgeSecondary: {
+    backgroundColor: '#f0f0f0',
   },
   categoryBadgeText: {
     color: '#fff',
     fontSize: 12,
     fontWeight: '600',
   },
-  imageGallery: {
-    marginBottom: 16,
+  categoryBadgeTextSecondary: {
+    color: '#666',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  imagesScroll: {
     marginHorizontal: -4,
   },
   galleryImage: {
@@ -984,6 +1131,30 @@ const styles = StyleSheet.create({
     fontFamily: 'monospace',
     marginTop: 8,
   },
+  descriptionText: {
+    fontSize: 14,
+    color: '#333',
+    lineHeight: 20,
+  },
+  relatedProductRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: '#e8e8e8',
+  },
+  relatedProductText: {
+    fontSize: 14,
+    color: '#ea2328',
+    fontWeight: '500',
+    flex: 1,
+  },
+  relatedProductArrow: {
+    fontSize: 20,
+    color: '#ea2328',
+    marginLeft: 8,
+  },
   jsonModalContent: {
     backgroundColor: '#fff',
     borderTopLeftRadius: 20,
@@ -999,5 +1170,28 @@ const styles = StyleSheet.create({
     fontFamily: 'monospace',
     color: '#333',
     lineHeight: 18,
+  },
+  enlargedImageOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.9)',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  enlargedImageContainer: {
+    width: '100%',
+    height: '100%',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 20,
+  },
+  enlargedImage: {
+    width: '100%',
+    height: '80%',
+  },
+  enlargedImageHint: {
+    color: '#fff',
+    fontSize: 14,
+    marginTop: 20,
+    opacity: 0.7,
   },
 });
