@@ -19,8 +19,7 @@ import * as ImagePicker from 'expo-image-picker';
 import * as FileSystem from 'expo-file-system';
 import { useDatabase } from '../providers/DatabaseProvider';
 import { useSettings } from '../providers/SettingsProvider';
-// TODO: Enable when expo-file-system is updated to support react-native-executorch
-// import { useImageEmbeddings, CLIP_VIT_BASE_PATCH32_IMAGE } from 'react-native-executorch';
+import { localEmbeddingService } from '../services/local-embedding.service';
 
 interface SearchResult {
   id: string;
@@ -111,38 +110,97 @@ export default function SearchScreen() {
     setResultHistory([]);
   };
   
-  // Mock CLIP model state for offline mode (until react-native-executorch deps are fixed)
-  const clipModel = { isReady: true, downloadProgress: 1 };
+  const [clipModelReady, setClipModelReady] = useState<boolean>(false);
+  const [clipModelLoading, setClipModelLoading] = useState<boolean>(false);
+  const [clipModelError, setClipModelError] = useState<string | null>(null);
+  
+  // Load local CLIP model on mount (only when in offline mode)
+  React.useEffect(() => {
+    if (!useBackupAPI && !clipModelReady && !clipModelLoading) {
+      setClipModelLoading(true);
+      localEmbeddingService.loadModel()
+        .then((success) => {
+          setClipModelReady(success);
+          if (!success) {
+            setClipModelError(localEmbeddingService.getLoadError());
+          }
+        })
+        .catch((error) => {
+          setClipModelError(String(error));
+        })
+        .finally(() => {
+          setClipModelLoading(false);
+        });
+    }
+  }, [useBackupAPI]);
   
   const getLocalEmbedding = async (imageUri: string): Promise<number[]> => {
-    console.log('=== LOCAL MOCK EMBEDDING (CLIP simulation) ===');
+    console.log('=== LOCAL CLIP EMBEDDING (on-device) ===');
     console.log('Processing image:', imageUri);
     
-    // Generate deterministic mock embedding based on image URI
-    // This simulates what CLIP would produce (512 dimensions)
-    const embedding = databaseService.generateMockEmbedding(imageUri, 512);
+    // Check if model is ready
+    if (!localEmbeddingService.isModelReady()) {
+      // Fall back to mock if model not loaded
+      console.log('Model not ready, using mock embedding...');
+      const embedding = databaseService.generateMockEmbedding(imageUri, 1536);
+      
+      setApiResponse({
+        status: 'success',
+        src: 'offline-mock',
+        model: 'mock-clip (model not loaded)',
+        dimensions: embedding.length,
+        note: 'Model not available - using mock embedding. Download the CLIP model for real embeddings.',
+        vector: {
+          metadata: [{ embedding, frame_num: 0 }],
+          model: 'mock-fallback',
+          object: 'embedding',
+        },
+      });
+      
+      return embedding;
+    }
     
-    console.log('Local embedding dimensions:', embedding.length);
-    console.log('First 10 values:', embedding.slice(0, 10));
-    
-    // Set API response for display (offline format)
-    setApiResponse({
-      status: 'success',
-      src: 'offline',
-      model: 'mock-clip-vit-base-patch32',
-      dimensions: embedding.length,
-      note: 'Simulated embedding - react-native-executorch pending expo-file-system update',
-      vector: {
-        metadata: [{
-          embedding: embedding,
-          frame_num: 0,
-        }],
-        model: 'mock-clip-vit-base-patch32',
-        object: 'embedding',
-      },
-    });
-    
-    return embedding;
+    try {
+      const embedding = await localEmbeddingService.generateEmbedding(imageUri);
+      
+      console.log('Local embedding dimensions:', embedding.length);
+      console.log('First 10 values:', embedding.slice(0, 10));
+      
+      setApiResponse({
+        status: 'success',
+        src: 'offline-local',
+        model: 'clip-vit-base-patch32 (on-device)',
+        dimensions: embedding.length,
+        note: 'Generated locally using TensorFlow Lite',
+        vector: {
+          metadata: [{ embedding, frame_num: 0 }],
+          model: 'clip-vit-base-patch32',
+          object: 'embedding',
+        },
+      });
+      
+      return embedding;
+    } catch (error) {
+      console.error('Local embedding failed:', error);
+      
+      // Fall back to mock on error
+      const embedding = databaseService.generateMockEmbedding(imageUri, 1536);
+      
+      setApiResponse({
+        status: 'partial',
+        src: 'offline-mock',
+        model: 'mock-clip (inference failed)',
+        dimensions: embedding.length,
+        error: String(error),
+        vector: {
+          metadata: [{ embedding, frame_num: 0 }],
+          model: 'mock-fallback',
+          object: 'embedding',
+        },
+      });
+      
+      return embedding;
+    }
   };
 
   const getEmbeddingFromAPI = async (imageUri: string): Promise<number[]> => {
@@ -289,22 +347,30 @@ export default function SearchScreen() {
         }
       } else {
         // Offline mode: Use on-device CLIP model (512 dims)
-        if (!clipModel.isReady) {
-          const progress = Math.round(clipModel.downloadProgress * 100);
-          setEmbeddingInfo(`Downloading CLIP model... ${progress}%`);
+        if (clipModelLoading) {
+          setEmbeddingInfo('Loading CLIP model...');
           Alert.alert(
             'Model Loading',
-            `CLIP model is ${clipModel.downloadProgress < 1 ? `downloading (${progress}%)` : 'loading'}. Please wait and try again.`
+            'The local CLIP model is still loading. Please wait and try again.'
           );
           setSearchState('image_selected');
           return;
         }
         
-        setEmbeddingInfo('Generating local CLIP embedding...');
+        if (clipModelError && !clipModelReady) {
+          setEmbeddingInfo(`Model error: ${clipModelError}`);
+          // Continue anyway - getLocalEmbedding will fall back to mock
+        } else if (clipModelReady) {
+          setEmbeddingInfo('Generating local CLIP embedding...');
+        } else {
+          setEmbeddingInfo('Using mock embedding (model not loaded)...');
+        }
+        
         try {
           embedding = await getLocalEmbedding(selectedImage);
           setLocalEmbedding(embedding);
-          setEmbeddingInfo(`Local CLIP Embedding: ${embedding.length} dimensions`);
+          const modelType = localEmbeddingService.isModelReady() ? 'Local CLIP' : 'Mock';
+          setEmbeddingInfo(`${modelType} Embedding: ${embedding.length} dimensions`);
         } catch (localError) {
           console.error('Local embedding failed:', localError);
           Alert.alert('Local Embedding Error', String(localError));

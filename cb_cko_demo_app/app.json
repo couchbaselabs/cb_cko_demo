@@ -17,7 +17,10 @@
       "bundleIdentifier": "com.cbckodemo.app",
       "infoPlist": {
         "NSPhotoLibraryUsageDescription": "This app needs access to your photo library to select images for visual product search.",
-        "NSCameraUsageDescription": "This app needs access to your camera to capture images for visual product search."
+        "NSCameraUsageDescription": "This app needs access to your camera to capture images for visual product search.",
+        "NSAppTransportSecurity": {
+          "NSAllowsArbitraryLoads": true
+        }
       }
     },
     "android": {
@@ -32,7 +35,14 @@
     },
     "plugins": [
       "expo-router",
-      "./plugin.config.js"
+      "./plugin.config.js",
+      [
+        "react-native-fast-tflite",
+        {
+          "enableCoreMLDelegate": true,
+          "enableAndroidGpuLibraries": true
+        }
+      ]
     ]
   }
 }

@@ -12,6 +12,7 @@
     "@react-native-async-storage/async-storage": "^2.2.0",
     "cbl-reactnative": "file:../../cbl-reactnative",
     "expo": "~52.0.0",
+    "react-native-fast-tflite": "^2.0.0",
     "expo-asset": "^12.0.11",
     "expo-constants": "^18.0.12",
     "expo-file-system": "~18.0.12",

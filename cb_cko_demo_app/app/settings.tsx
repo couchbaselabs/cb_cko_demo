@@ -15,6 +15,7 @@ import {
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useDatabase } from '../providers/DatabaseProvider';
 import { useSettings } from '../providers/SettingsProvider';
+import { modelManager, ModelInfo, AVAILABLE_MODELS } from '../services/model-manager.service';
 
 const STORAGE_KEYS = {
   SYNC_URL: '@sync_gateway_url',
@@ -42,13 +43,88 @@ export default function SettingsScreen() {
   const [searchResults, setSearchResults] = useState<any[]>([]);
   const [isSearching, setIsSearching] = useState<boolean>(false);
   const [showResultsModal, setShowResultsModal] = useState<boolean>(false);
+  
+  // Model management state
+  const [models, setModels] = useState<ModelInfo[]>([]);
+  const [activeModelId, setActiveModelId] = useState<string | null>(null);
+  const [downloadingModelId, setDownloadingModelId] = useState<string | null>(null);
+  const [downloadProgress, setDownloadProgress] = useState<number>(0);
+  const [customModelUrl, setCustomModelUrl] = useState<string>('');
+  const [showModelModal, setShowModelModal] = useState<boolean>(false);
 
   useEffect(() => {
     loadSettings();
+    loadModels();
     if (isInitialized) {
       fetchCounts();
     }
   }, [isInitialized]);
+
+  const loadModels = async () => {
+    const modelsWithStatus = await modelManager.getModelsWithStatus();
+    setModels(modelsWithStatus);
+    const active = await modelManager.getActiveModelId();
+    setActiveModelId(active);
+  };
+
+  const handleDownloadModel = async (model: ModelInfo) => {
+    if (!model.url) {
+      if (model.id === 'custom') {
+        if (!customModelUrl.trim()) {
+          Alert.alert('URL Required', 'Please enter a model URL first.');
+          return;
+        }
+        setDownloadingModelId('custom');
+        const success = await modelManager.downloadModel('custom', customModelUrl.trim(), setDownloadProgress);
+        setDownloadingModelId(null);
+        setDownloadProgress(0);
+        if (success) {
+          await loadModels();
+          Alert.alert('Success', 'Custom model downloaded!');
+        } else {
+          Alert.alert('Error', 'Failed to download model. Check the URL and try again.');
+        }
+      } else {
+        Alert.alert('Not Available', 'This model URL is not configured yet. Please use a custom URL.');
+      }
+      return;
+    }
+
+    setDownloadingModelId(model.id);
+    const success = await modelManager.downloadModel(model.id, model.url, setDownloadProgress);
+    setDownloadingModelId(null);
+    setDownloadProgress(0);
+    
+    if (success) {
+      await loadModels();
+      Alert.alert('Success', `${model.name} downloaded!`);
+    } else {
+      Alert.alert('Error', 'Download failed. Please try again.');
+    }
+  };
+
+  const handleDeleteModel = async (model: ModelInfo) => {
+    Alert.alert(
+      'Delete Model',
+      `Delete ${model.name}? This will free up storage space.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: async () => {
+            await modelManager.deleteModel(model.id);
+            await loadModels();
+          },
+        },
+      ]
+    );
+  };
+
+  const handleSetActiveModel = async (modelId: string) => {
+    await modelManager.setActiveModel(modelId);
+    setActiveModelId(modelId);
+  };
 
   const loadSettings = async () => {
     try {
@@ -279,6 +355,126 @@ export default function SettingsScreen() {
           Offline: Generate embeddings locally and query Couchbase Lite vector index.
         </Text>
       </View>
+
+      {/* Model Management Section - only show in offline mode */}
+      {!useBackupAPI && (
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>🤖 Local AI Models</Text>
+          
+          <View style={styles.infoRow}>
+            <Text style={styles.infoLabel}>Active Model</Text>
+            <Text style={styles.infoValue}>
+              {activeModelId 
+                ? models.find(m => m.id === activeModelId)?.name || activeModelId 
+                : 'None'}
+            </Text>
+          </View>
+
+          <TouchableOpacity 
+            style={styles.manageModelsButton} 
+            onPress={() => setShowModelModal(true)}
+          >
+            <Text style={styles.buttonText}>Manage Models</Text>
+          </TouchableOpacity>
+
+          <Text style={styles.apiNote}>
+            Download CLIP models for offline image embeddings.{'\n'}
+            Recommended: MobileCLIP S0 (~11MB) for testing.
+          </Text>
+        </View>
+      )}
+
+      {/* Model Management Modal */}
+      <Modal
+        visible={showModelModal}
+        animationType="slide"
+        transparent={true}
+        onRequestClose={() => setShowModelModal(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modelModalContent}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>AI Models</Text>
+              <TouchableOpacity onPress={() => setShowModelModal(false)}>
+                <Text style={styles.closeButton}>✕</Text>
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView style={styles.modelList}>
+              {models.map((model) => (
+                <View key={model.id} style={styles.modelItem}>
+                  <View style={styles.modelInfo}>
+                    <View style={styles.modelHeader}>
+                      <Text style={styles.modelName}>{model.name}</Text>
+                      <Text style={styles.modelSize}>{model.size}</Text>
+                    </View>
+                    <Text style={styles.modelDescription}>{model.description}</Text>
+                    
+                    {model.id === 'custom' && (
+                      <TextInput
+                        style={styles.customUrlInput}
+                        value={customModelUrl}
+                        onChangeText={setCustomModelUrl}
+                        placeholder="https://your-server.com/model.tflite"
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                      />
+                    )}
+                    
+                    {downloadingModelId === model.id && (
+                      <View style={styles.progressContainer}>
+                        <View style={[styles.progressBar, { width: `${downloadProgress * 100}%` }]} />
+                        <Text style={styles.progressText}>{Math.round(downloadProgress * 100)}%</Text>
+                      </View>
+                    )}
+                  </View>
+                  
+                  <View style={styles.modelActions}>
+                    {model.isDownloaded ? (
+                      <>
+                        <TouchableOpacity
+                          style={[
+                            styles.modelActionButton,
+                            activeModelId === model.id && styles.modelActionButtonActive
+                          ]}
+                          onPress={() => handleSetActiveModel(model.id)}
+                        >
+                          <Text style={styles.modelActionText}>
+                            {activeModelId === model.id ? '✓ Active' : 'Use'}
+                          </Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={[styles.modelActionButton, styles.modelDeleteButton]}
+                          onPress={() => handleDeleteModel(model)}
+                        >
+                          <Text style={styles.modelDeleteText}>🗑</Text>
+                        </TouchableOpacity>
+                      </>
+                    ) : (
+                      <TouchableOpacity
+                        style={[styles.modelActionButton, styles.modelDownloadButton]}
+                        onPress={() => handleDownloadModel(model)}
+                        disabled={downloadingModelId !== null}
+                      >
+                        <Text style={styles.modelDownloadText}>
+                          {downloadingModelId === model.id ? '...' : '↓'}
+                        </Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
+                </View>
+              ))}
+            </ScrollView>
+
+            <View style={styles.modelNotes}>
+              <Text style={styles.modelNotesText}>
+                💡 Models are TensorFlow Lite (.tflite) format.{'\n'}
+                Smaller quantized models (INT8) work best on mobile.
+              </Text>
+            </View>
+          </View>
+        </View>
+      </Modal>
 
       <View style={styles.section}>
         <Text style={styles.sectionTitle}>Sync Controls</Text>
@@ -700,5 +896,133 @@ const styles = StyleSheet.create({
     color: '#0d6efd',
     marginTop: 2,
     fontWeight: '500',
+  },
+  // Model management styles
+  manageModelsButton: {
+    backgroundColor: '#6f42c1',
+    borderRadius: 8,
+    padding: 14,
+    alignItems: 'center',
+    marginTop: 12,
+  },
+  modelModalContent: {
+    backgroundColor: '#fff',
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    maxHeight: '85%',
+    paddingBottom: 40,
+  },
+  modelList: {
+    padding: 16,
+  },
+  modelItem: {
+    flexDirection: 'row',
+    backgroundColor: '#f8f8f8',
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 12,
+  },
+  modelInfo: {
+    flex: 1,
+  },
+  modelHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 4,
+  },
+  modelName: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: '#333',
+  },
+  modelSize: {
+    fontSize: 12,
+    color: '#666',
+    backgroundColor: '#e0e0e0',
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 10,
+  },
+  modelDescription: {
+    fontSize: 13,
+    color: '#666',
+    marginBottom: 8,
+  },
+  customUrlInput: {
+    backgroundColor: '#fff',
+    borderWidth: 1,
+    borderColor: '#ddd',
+    borderRadius: 8,
+    padding: 10,
+    fontSize: 13,
+    marginTop: 8,
+  },
+  progressContainer: {
+    height: 20,
+    backgroundColor: '#e0e0e0',
+    borderRadius: 10,
+    marginTop: 8,
+    overflow: 'hidden',
+    justifyContent: 'center',
+  },
+  progressBar: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    bottom: 0,
+    backgroundColor: '#28a745',
+    borderRadius: 10,
+  },
+  progressText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#333',
+    textAlign: 'center',
+  },
+  modelActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginLeft: 12,
+    gap: 8,
+  },
+  modelActionButton: {
+    backgroundColor: '#e0e0e0',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 8,
+  },
+  modelActionButtonActive: {
+    backgroundColor: '#28a745',
+  },
+  modelActionText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#333',
+  },
+  modelDeleteButton: {
+    backgroundColor: '#ffebee',
+  },
+  modelDeleteText: {
+    fontSize: 16,
+  },
+  modelDownloadButton: {
+    backgroundColor: '#e3f2fd',
+  },
+  modelDownloadText: {
+    fontSize: 18,
+    color: '#1976d2',
+  },
+  modelNotes: {
+    padding: 16,
+    backgroundColor: '#fff3cd',
+    marginHorizontal: 16,
+    marginBottom: 16,
+    borderRadius: 8,
+  },
+  modelNotesText: {
+    fontSize: 12,
+    color: '#856404',
+    textAlign: 'center',
   },
 });

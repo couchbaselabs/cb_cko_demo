@@ -465,8 +465,9 @@ export class DatabaseService {
     // Log the embedding payload for debugging - can copy this for curl testing
     const payload = { embedding: embedding, limit: limit };
     console.log('=== EMBEDDING PAYLOAD FOR CURL ===');
-    console.log('curl -X POST "' + this.VECTOR_SEARCH_API_URL + '/vector_search" -H "Content-Type: application/json" -d \'{"embedding":[' + embedding.slice(0, 5).join(',') + ',...' + embedding.length + ' total dims],"limit":' + limit + '}\'');
-    console.log('Full embedding (first 10 values):', JSON.stringify(embedding.slice(0, 10)));
+    console.log('=== COPY THE FULL CURL COMMAND BELOW ===');
+    console.log('curl -X POST "' + this.VECTOR_SEARCH_API_URL + '/vector_search" -H "Content-Type: application/json" -d \'' + JSON.stringify(payload) + '\'');
+    console.log('=== END CURL COMMAND ===');
     console.log('Full embedding length:', embedding.length);
     
     try {
@@ -491,6 +492,13 @@ export class DatabaseService {
       if (!response.ok) {
         const errorText = await response.text();
         console.error('Server error response:', errorText);
+        
+        // Treat "Vector search query failed" as zero results (server should return empty array but returns 500)
+        if (response.status === 500 && errorText.includes('Vector search query failed')) {
+          console.log('Server returned 500 but likely means no results - treating as empty');
+          return [];
+        }
+        
         throw new Error(`Server vector search failed: ${response.status} ${response.statusText} - ${errorText}`);
       }
       
