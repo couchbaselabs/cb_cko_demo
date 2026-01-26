@@ -445,7 +445,7 @@ export class DatabaseService {
     }
   }
 
-  generateMockEmbedding(seed: string, dimensions: number = 1536): number[] {
+  generateMockEmbedding(seed: string, dimensions: number = 512): number[] {
     // Generate deterministic mock embedding based on seed
     const embedding = new Array(dimensions).fill(0);
     for (let i = 0; i < dimensions; i++) {
@@ -766,12 +766,12 @@ export class DatabaseService {
         console.log('Could not sample embeddings:', sampleError);
       }
       
-      // Use dimensions that match the embedding API (1536 for typical OpenAI/CLIP models)
+      // Use dimensions that match the embedding API (512 for MobileCLIP)
       // Use lazy indexing to avoid needing training data upfront
       // With 22 docs, use 2-4 centroids (sqrt(22) ≈ 4.7)
       console.log('Creating vector index on embedding field...');
       console.log('  - Expression: embedding');
-      console.log('  - Dimensions: 1536');
+      console.log('  - Dimensions: 512');
       console.log('  - Centroids: 2');  // Very low for small dataset
       console.log('  - Metric: COSINE');
       console.log('  - Encoding: SQ8');
@@ -779,7 +779,7 @@ export class DatabaseService {
       
       const vectorIndex = new VectorIndex({
         expression: 'embedding',
-        dimensions: 1536,
+        dimensions: 512,
         centroids: 2,  // Very low - need at least 25 * centroids = 50 vectors for training
         metric: DistanceMetric.Cosine,
         encoding: { type: 'scalarQuantizer', bits: ScalarQuantizerType.SQ8 },

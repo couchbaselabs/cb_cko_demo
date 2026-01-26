@@ -142,7 +142,7 @@ export default function SearchScreen() {
     if (!localEmbeddingService.isModelReady()) {
       // Fall back to mock if model not loaded
       console.log('Model not ready, using mock embedding...');
-      const embedding = databaseService.generateMockEmbedding(imageUri, 1536);
+      const embedding = databaseService.generateMockEmbedding(imageUri, 512);
       
       setApiResponse({
         status: 'success',
@@ -184,7 +184,7 @@ export default function SearchScreen() {
       console.error('Local embedding failed:', error);
       
       // Fall back to mock on error
-      const embedding = databaseService.generateMockEmbedding(imageUri, 1536);
+      const embedding = databaseService.generateMockEmbedding(imageUri, 512);
       
       setApiResponse({
         status: 'partial',
@@ -333,7 +333,7 @@ export default function SearchScreen() {
       setLocalEmbedding(null);
       
       if (useBackupAPI) {
-        // Online mode: Use REST API for embeddings (1536 dims)
+        // Online mode: Use REST API for embeddings (512 dims)
         setEmbeddingInfo('Calling API for embedding...');
         try {
           embedding = await getEmbeddingFromAPI(selectedImage);
