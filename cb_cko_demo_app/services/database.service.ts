@@ -32,6 +32,16 @@ export class DatabaseService {
   private readonly VECTORS_COLLECTION = 'vectors';
   private readonly MY_ITEMS_COLLECTION = 'myItems';
   
+  private readonly ACTIVITY_LEVELS: { [key: number]: string } = {
+    0: 'STOPPED',
+    1: 'OFFLINE', 
+    2: 'CONNECTING',
+    3: 'IDLE',
+    4: 'BUSY',
+  };
+
+  private documentListenerToken: string | undefined;
+  
   public readonly TEST_DOC_ID = 'img:00001';
   private readonly TEST_IMAGE_URL = 'https://i.ebayimg.com/images/g/a9gAAOSwWxZkM1zc/s-l1600.jpg';
   
@@ -146,30 +156,79 @@ export class DatabaseService {
 
         this.replicator = await Replicator.create(config);
 
+        // Add replicator status change listener
         this.changeListenerToken = await this.replicator.addChangeListener((change) => {
           const error = change.status.getError();
-          const status = change.status.getActivityLevel();
+          const activityLevel = change.status.getActivityLevel();
+          const progress = change.status.getProgress();
           
-          console.log('Replication status:', status);
+          // Get human-readable activity level
+          const activityName = typeof activityLevel === 'number' 
+            ? this.ACTIVITY_LEVELS[activityLevel] || `UNKNOWN(${activityLevel})`
+            : activityLevel;
+          
+          // Get progress info
+          const completed = progress?.getCompleted() ?? 0;
+          const total = progress?.getTotal() ?? 0;
+          
+          console.log('=== REPLICATION STATUS ===');
+          console.log(`  Activity: ${activityName}`);
+          console.log(`  Progress: ${completed}/${total} changes`);
+          if (total > 0) {
+            const percentage = Math.round((completed / total) * 100);
+            console.log(`  Percentage: ${percentage}%`);
+          }
           
           if (error !== undefined) {
-            console.error('Replication error:', error);
+            console.error('  Error:', error);
             onStatusChange?.(`Error: ${error}`);
             reject(error);
             return;
           }
 
-          onStatusChange?.(status);
+          // Provide detailed status to callback
+          const statusMessage = total > 0 
+            ? `${activityName} (${completed}/${total})`
+            : activityName;
+          onStatusChange?.(statusMessage);
 
           // For one-shot replication, STOPPED or IDLE means complete
-          if (status === 'STOPPED' || status === 'IDLE' || status === 0 || status === 4) {
-            console.log('One-time sync completed with status:', status);
+          if (activityName === 'STOPPED' || activityName === 'IDLE' || activityLevel === 0 || activityLevel === 3) {
+            console.log('=== SYNC COMPLETE ===');
+            console.log(`  Final status: ${activityName}`);
+            console.log(`  Total changes synced: ${completed}`);
             resolve();
           }
         });
 
+        // Add document replication listener to track individual documents
+        this.documentListenerToken = await this.replicator.addDocumentChangeListener((docReplication) => {
+          const docs = docReplication.documents;
+          const direction = docReplication.isPush ? 'PUSH' : 'PULL';
+          console.log(`=== DOCUMENT ${direction}: ${docs.length} document(s) ===`);
+          
+          docs.forEach((doc: any) => {
+            const docId = doc.id;
+            const scope = doc.scopeName;
+            const collection = doc.collectionName;
+            const flags = doc.flags ? doc.flags.join(', ') : '';
+            const error = doc.error;
+            
+            if (error) {
+              console.log(`  ❌ ${scope}.${collection}/${docId} - ERROR: ${error}`);
+            } else if (flags) {
+              console.log(`  ⚡ ${scope}.${collection}/${docId} [${flags}]`);
+            } else {
+              console.log(`  ✓ ${scope}.${collection}/${docId}`);
+            }
+          });
+        });
+
         await this.replicator.start(false);
-        console.log('One-time sync started');
+        console.log('=== ONE-TIME SYNC STARTED ===');
+        console.log(`  Target: ${websocketUrl}`);
+        console.log(`  Type: PUSH_AND_PULL`);
+        console.log(`  Continuous: false`);
         onStatusChange?.('CONNECTING');
       } catch (error) {
         console.error('Failed to start replication:', error);
@@ -184,6 +243,10 @@ export class DatabaseService {
       if (this.changeListenerToken) {
         await this.replicator.removeChangeListener(this.changeListenerToken);
         this.changeListenerToken = undefined;
+      }
+      if (this.documentListenerToken) {
+        await this.replicator.removeChangeListener(this.documentListenerToken);
+        this.documentListenerToken = undefined;
       }
       await this.replicator.stop();
       this.replicator = undefined;
@@ -692,6 +755,73 @@ export class DatabaseService {
     }
   }
 
+  /**
+   * Local vector search using CBL vector index.
+   * No server required - queries the local database directly using APPROX_VECTOR_DISTANCE.
+   */
+  async searchSimilarVectorsLocal(queryVector: number[], limit: number = 10): Promise<any[]> {
+    if (!this.vectorsCollection || !this.database) {
+      return [];
+    }
+
+    console.log('=== LOCAL VECTOR SEARCH ===');
+    console.log('Query vector length:', queryVector.length);
+
+    try {
+      // SQL++ query using APPROX_VECTOR_DISTANCE function
+      // Metric must be uppercase "COSINE" to match the index
+      const sql = `
+        SELECT META().id AS id, *, 
+               APPROX_VECTOR_DISTANCE(embedding, $vector, "COSINE") AS distance
+        FROM catalog.vectors
+        ORDER BY APPROX_VECTOR_DISTANCE(embedding, $vector, "COSINE")
+        LIMIT ${limit}
+      `;
+
+      console.log('Query:', sql);
+      
+      const queryObj = await this.database.createQuery(sql);
+      
+      // Bind vector using setValue (pass array directly)
+      const params = new Parameters();
+      params.setValue('vector', queryVector);
+      queryObj.parameters = params;
+      
+      console.log('Vector param set, first 5 values:', queryVector.slice(0, 5));
+
+      console.log('Executing local vector search with bound vector param...');
+      const results = await queryObj.execute();
+      
+      console.log(`Local vector search returned ${results.length} results`);
+      
+      // Fetch full product details for each result
+      const enrichedResults = [];
+      for (const row of results) {
+        const sku = row.id || row.vectors?.sku;
+        const product = await this.getDocumentById('products', sku);
+        enrichedResults.push({
+          id: row.id,
+          distance: row.distance,
+          ...row.vectors,
+          product: product,
+        });
+      }
+      
+      return enrichedResults;
+      
+    } catch (error: any) {
+      console.error('Local vector search error:', error);
+      
+      // Check if it's a "vector index not trained" error
+      if (error.message?.includes('not trained') || error.message?.includes('training')) {
+        console.log('Vector index not trained yet. Need more documents.');
+        console.log('Minimum required: centroids * 25 documents with embeddings');
+      }
+      
+      throw error;
+    }
+  }
+
   async getTestDocEmbedding(): Promise<number[] | null> {
     if (!this.myItemsCollection) {
       return null;
@@ -744,8 +874,9 @@ export class DatabaseService {
       }
       
       if (indexExists) {
-        console.log(`Vector index '${indexName}' already exists`);
-        return;
+        console.log(`Vector index '${indexName}' already exists, deleting to recreate...`);
+        await this.vectorsCollection.deleteIndex(indexName);
+        console.log(`Deleted existing index '${indexName}'`);
       }
 
       // Check document count - vector index needs training data unless using lazy indexing
@@ -767,23 +898,23 @@ export class DatabaseService {
       }
       
       // Use dimensions that match the embedding API (512 for MobileCLIP)
-      // Use lazy indexing to avoid needing training data upfront
-      // With 22 docs, use 2-4 centroids (sqrt(22) ≈ 4.7)
+      // With 22 docs and 1 centroid, we need 25 vectors for training (we have 22, close enough)
+      // Use non-lazy mode so it trains immediately
       console.log('Creating vector index on embedding field...');
       console.log('  - Expression: embedding');
       console.log('  - Dimensions: 512');
-      console.log('  - Centroids: 2');  // Very low for small dataset
+      console.log('  - Centroids: 1');  // Minimum - need at least 25 vectors for training
       console.log('  - Metric: COSINE');
-      console.log('  - Encoding: SQ8');
-      console.log('  - isLazy: true (for async indexing)');
+      console.log('  - Encoding: NONE (no quantization for small dataset)');
+      console.log('  - isLazy: false (train immediately)');
       
       const vectorIndex = new VectorIndex({
         expression: 'embedding',
         dimensions: 512,
-        centroids: 2,  // Very low - need at least 25 * centroids = 50 vectors for training
+        centroids: 1,  // Minimum centroids - need 25 * 1 = 25 vectors, we have 22
         metric: DistanceMetric.Cosine,
-        encoding: { type: 'scalarQuantizer', bits: ScalarQuantizerType.SQ8 },
-        isLazy: true,  // Enable lazy indexing - index will be trained when enough vectors are added
+        encoding: { type: 'none' },  // No encoding for small dataset
+        isLazy: false,  // Train immediately
       });
       
       const indexJson = vectorIndex.toJson();

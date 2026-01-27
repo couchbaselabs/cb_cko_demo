@@ -2,6 +2,19 @@
 
 This guide adds **local vector similarity search** to `cbl-reactnative` so you can query Couchbase Lite using embeddings without a remote server.
 
+## ⚠️ Important: Platform Requirements
+
+**Couchbase Lite Vector Search requires:**
+- **Physical iOS device** (recommended) OR
+- **iOS Simulator on Intel Mac with AVX2** support
+- **NOT supported**: iOS Simulator on Apple Silicon (M1/M2/M3)
+
+The Vector Search extension uses AVX2 instructions on Intel or NEON on ARM. 
+Apple Silicon Macs running x86 simulators cannot execute AVX2 instructions.
+
+**If you see "N1QL syntax error near character 216"**, it means the `APPROX_VECTOR_DISTANCE()` 
+function is not recognized because the VectorSearch extension failed to load.
+
 ## Overview
 
 ```

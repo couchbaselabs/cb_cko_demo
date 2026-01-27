@@ -71,6 +71,7 @@ export default function SearchScreen() {
   const [showJsonModal, setShowJsonModal] = useState<boolean>(false);
   const [resultHistory, setResultHistory] = useState<SearchResult[]>([]);
   const [enlargedImage, setEnlargedImage] = useState<string | null>(null);
+  const [useLocalVectorSearch, setUseLocalVectorSearch] = useState<boolean>(false);
   
   // Handler to view a related product (e.g., from required_kit)
   const handleViewRelatedProduct = async (productId: string) => {
@@ -381,13 +382,40 @@ export default function SearchScreen() {
       
       setSearchState('searching');
       
-      try {
-        await databaseService.ensureVectorIndex();
-      } catch (indexError) {
-        console.warn('Could not ensure vector index:', indexError);
-      }
+      let searchResults: any[];
       
-      const searchResults = await databaseService.searchSimilarVectors(embedding, 10);
+      if (useLocalVectorSearch) {
+        // LOCAL VECTOR SEARCH: Uses CBL vector index with APPROX_VECTOR_DISTANCE
+        setEmbeddingInfo(prev => prev + ' → Local CBL Vector Search...');
+        try {
+          // Ensure vector index exists
+          try {
+            await databaseService.createVectorIndex();
+          } catch (indexError) {
+            console.warn('Could not create vector index:', indexError);
+          }
+          
+          searchResults = await databaseService.searchSimilarVectorsLocal(embedding, 10);
+          console.log('Local vector search returned:', searchResults.length, 'results');
+        } catch (localSearchError: any) {
+          console.error('Local vector search failed:', localSearchError);
+          Alert.alert(
+            'Local Search Failed', 
+            `${localSearchError.message || localSearchError}\n\nTry using Server Search instead.`
+          );
+          setSearchState('image_selected');
+          return;
+        }
+      } else {
+        // SERVER-SIDE SEARCH: Hybrid mode (server vector search + local K/V lookup)
+        try {
+          await databaseService.ensureVectorIndex();
+        } catch (indexError) {
+          console.warn('Could not ensure vector index:', indexError);
+        }
+        
+        searchResults = await databaseService.searchSimilarVectors(embedding, 10);
+      }
       
       setResults(searchResults);
       setSearchState('results');
@@ -523,10 +551,56 @@ export default function SearchScreen() {
           </View>
         ) : null}
 
+        {/* Search Mode Toggle */}
+        {searchState === 'image_selected' && (
+          <View style={styles.searchModeContainer}>
+            <Text style={styles.searchModeLabel}>Search Mode:</Text>
+            <View style={styles.searchModeToggle}>
+              <TouchableOpacity 
+                style={[
+                  styles.searchModeButton, 
+                  !useLocalVectorSearch && styles.searchModeButtonActive
+                ]}
+                onPress={() => setUseLocalVectorSearch(false)}
+              >
+                <Text style={[
+                  styles.searchModeButtonText,
+                  !useLocalVectorSearch && styles.searchModeButtonTextActive
+                ]}>🌐 Server</Text>
+              </TouchableOpacity>
+              <TouchableOpacity 
+                style={[
+                  styles.searchModeButton, 
+                  useLocalVectorSearch && styles.searchModeButtonActive
+                ]}
+                onPress={() => setUseLocalVectorSearch(true)}
+              >
+                <Text style={[
+                  styles.searchModeButtonText,
+                  useLocalVectorSearch && styles.searchModeButtonTextActive
+                ]}>📱 Local CBL</Text>
+              </TouchableOpacity>
+            </View>
+            <Text style={styles.searchModeHint}>
+              {useLocalVectorSearch 
+                ? 'Uses APPROX_VECTOR_DISTANCE on local CBL index' 
+                : 'Uses server-side vector search + local lookup'}
+            </Text>
+          </View>
+        )}
+
         {/* Search Button */}
         {searchState === 'image_selected' && (
-          <TouchableOpacity style={styles.searchButton} onPress={handleSearch}>
-            <Text style={styles.searchButtonText}>🔍 Find Matching Parts</Text>
+          <TouchableOpacity 
+            style={[
+              styles.searchButton,
+              useLocalVectorSearch && styles.searchButtonLocal
+            ]} 
+            onPress={handleSearch}
+          >
+            <Text style={styles.searchButtonText}>
+              {useLocalVectorSearch ? '📱 Search Local CBL' : '🔍 Find Matching Parts'}
+            </Text>
           </TouchableOpacity>
         )}
 
@@ -926,12 +1000,64 @@ const styles = StyleSheet.create({
     marginTop: 6,
     textDecorationLine: 'underline',
   },
+  searchModeContainer: {
+    backgroundColor: '#f8f9fa',
+    padding: 16,
+    borderRadius: 12,
+    marginBottom: 16,
+  },
+  searchModeLabel: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#333',
+    marginBottom: 8,
+  },
+  searchModeToggle: {
+    flexDirection: 'row',
+    backgroundColor: '#e9ecef',
+    borderRadius: 8,
+    padding: 4,
+  },
+  searchModeButton: {
+    flex: 1,
+    paddingVertical: 10,
+    paddingHorizontal: 16,
+    borderRadius: 6,
+    alignItems: 'center',
+  },
+  searchModeButtonActive: {
+    backgroundColor: '#fff',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.1,
+    shadowRadius: 2,
+    elevation: 2,
+  },
+  searchModeButtonText: {
+    fontSize: 14,
+    color: '#666',
+    fontWeight: '500',
+  },
+  searchModeButtonTextActive: {
+    color: '#ea2328',
+    fontWeight: '600',
+  },
+  searchModeHint: {
+    fontSize: 11,
+    color: '#888',
+    marginTop: 8,
+    textAlign: 'center',
+    fontStyle: 'italic',
+  },
   searchButton: {
     backgroundColor: '#ea2328',
     padding: 16,
     borderRadius: 12,
     alignItems: 'center',
     marginBottom: 20,
+  },
+  searchButtonLocal: {
+    backgroundColor: '#28a745',
   },
   searchButtonText: {
     color: '#fff',
