@@ -111,6 +111,21 @@ cb_cko_demo/
 - Android Studio (for Android)
 - CocoaPods (for iOS)
 
+---
+
+## **⚠️ REQUIRED FOR ONLINE EMBEDDING MODE**
+
+> **You MUST have these services running to use the ONLINE (API) embedding mode:**
+
+| Service | Repository |
+|---------|------------|
+| **Vector Embedding API** | [https://github.com/anujsahni/vector-embedding](https://github.com/anujsahni/vector-embedding) |
+| **Vector Search API** | [https://github.com/anujsahni/vector-search](https://github.com/anujsahni/vector-search) |
+
+Clone and run these services before enabling ONLINE mode in Settings.
+
+---
+
 ### Installation
 
 ```bash
