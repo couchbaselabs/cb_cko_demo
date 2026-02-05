@@ -138,6 +138,7 @@ export default function SearchScreen() {
   const getLocalEmbedding = async (imageUri: string): Promise<number[]> => {
     console.log('=== LOCAL CLIP EMBEDDING (on-device) ===');
     console.log('Processing image:', imageUri);
+    console.log('Timestamp (cache bust):', Date.now());
     
     // Check if model is ready
     if (!localEmbeddingService.isModelReady()) {
