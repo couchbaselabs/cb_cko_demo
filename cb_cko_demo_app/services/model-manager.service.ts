@@ -156,37 +156,36 @@ class ModelManagerService {
     console.log(`Saving to: ${filePath}`);
 
     try {
-      const downloadResumable = FileSystem.createDownloadResumable(
-        url,
-        filePath,
-        {
-          headers: {
-            'User-Agent': 'Mozilla/5.0 (compatible; CBKODemo/1.0)',
-          },
-        },
-        (downloadProgress) => {
-          const progress = downloadProgress.totalBytesWritten / downloadProgress.totalBytesExpectedToWrite;
-          onProgress?.(progress);
-        }
-      );
-
-      const result = await downloadResumable.downloadAsync();
+      // Use downloadAsync (foreground) instead of createDownloadResumable (background task)
+      // to avoid SSL certificate validation issues in iOS simulator
+      console.log('Starting download...');
+      onProgress?.(0.1);
       
-      if (result?.status === 200) {
-        // Save to downloaded list
-        const downloaded = await this.getDownloadedModels();
-        if (!downloaded.includes(modelId)) {
-          downloaded.push(modelId);
-          await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(downloaded));
-        }
-        
-        console.log(`Model ${modelId} downloaded successfully`);
-        console.log(`File size: ${await this.getModelFileSize(modelId)} bytes`);
-        return true;
-      } else {
-        console.error(`Download failed with status: ${result?.status}`);
+      const result = await FileSystem.downloadAsync(url, filePath, {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (compatible; CBKODemo/1.0)',
+        },
+      });
+
+      console.log('Download completed with status:', result.status);
+      
+      if (result.status !== 200) {
+        console.error(`Download failed with status: ${result.status}`);
         return false;
       }
+
+      onProgress?.(1);
+
+      // Save to downloaded list
+      const downloaded = await this.getDownloadedModels();
+      if (!downloaded.includes(modelId)) {
+        downloaded.push(modelId);
+        await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(downloaded));
+      }
+      
+      console.log(`Model ${modelId} downloaded successfully`);
+      console.log(`File size: ${await this.getModelFileSize(modelId)} bytes`);
+      return true;
     } catch (error) {
       console.error(`Download error for ${modelId}:`, error);
       return false;
