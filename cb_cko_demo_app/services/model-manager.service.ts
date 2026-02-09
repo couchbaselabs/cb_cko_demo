@@ -113,6 +113,7 @@ class ModelManagerService {
 
   private async syncManuallyPlacedModels(): Promise<void> {
     const downloaded = await this.getDownloadedModels();
+    const activeModel = await this.getActiveModelId();
     let updated = false;
 
     for (const model of AVAILABLE_MODELS) {
@@ -130,6 +131,12 @@ class ModelManagerService {
     
     if (updated) {
       await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(downloaded));
+    }
+    
+    // Auto-select first downloaded model if none is active
+    if (!activeModel && downloaded.length > 0) {
+      console.log('Auto-selecting first downloaded model:', downloaded[0]);
+      await this.setActiveModel(downloaded[0]);
     }
   }
 

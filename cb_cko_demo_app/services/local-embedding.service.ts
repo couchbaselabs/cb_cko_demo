@@ -4,8 +4,9 @@ import * as FileSystem from 'expo-file-system';
 import { modelManager } from './model-manager.service';
 import pako from 'pako';
 
-const MODEL_INPUT_SIZE = 224;
+const MODEL_INPUT_SIZE = 256; // TFLite model expects 256x256, not 224
 const EMBEDDING_DIMENSIONS = 512;
+const EMBEDDING_API_URL = 'http://184.72.11.73:8000';
 
 export class LocalEmbeddingService {
   private model: TensorflowModel | null = null;
@@ -66,8 +67,17 @@ export class LocalEmbeddingService {
 
       this.loadedModelPath = modelPath;
       console.log('Model loaded successfully!');
-      console.log('Input tensors:', this.model.inputs);
-      console.log('Output tensors:', this.model.outputs);
+      console.log('Input tensors:', JSON.stringify(this.model.inputs, null, 2));
+      console.log('Output tensors:', JSON.stringify(this.model.outputs, null, 2));
+      
+      // Log detailed input shape info to determine CHW vs HWC
+      if (this.model.inputs && this.model.inputs.length > 0) {
+        const input = this.model.inputs[0];
+        console.log('Input shape:', input.shape);
+        console.log('Input dataType:', input.dataType);
+        // If shape is [1, 3, 224, 224] -> CHW (PyTorch style)
+        // If shape is [1, 224, 224, 3] -> HWC (TensorFlow style)
+      }
       
       this.isLoading = false;
       return true;
@@ -95,45 +105,125 @@ export class LocalEmbeddingService {
       }
     }
 
-    console.log('=== GENERATING LOCAL EMBEDDING ===');
+    console.log('');
+    console.log('╔════════════════════════════════════════════════════════════╗');
+    console.log('║          GENERATING LOCAL MOBILECLIP EMBEDDING             ║');
+    console.log('╚════════════════════════════════════════════════════════════╝');
     console.log('Input image:', imageUri);
+    console.log('Timestamp:', new Date().toISOString());
 
     try {
       // Preprocess image: resize to 224x224 and normalize
+      console.log('');
+      console.log('─── STEP 1: PREPROCESSING ───');
       const processedImage = await this.preprocessImage(imageUri);
       
+      console.log('');
+      console.log('─── STEP 2: INPUT TENSOR STATS ───');
+      console.log('Tensor length:', processedImage.length);
+      console.log('Expected:', 3 * MODEL_INPUT_SIZE * MODEL_INPUT_SIZE, `(${MODEL_INPUT_SIZE} x ${MODEL_INPUT_SIZE} x 3)`);
+      
+      // Compute tensor statistics
+      let min = Infinity, max = -Infinity, sum = 0;
+      for (let i = 0; i < processedImage.length; i++) {
+        if (processedImage[i] < min) min = processedImage[i];
+        if (processedImage[i] > max) max = processedImage[i];
+        sum += processedImage[i];
+      }
+      const mean = sum / processedImage.length;
+      console.log('Tensor min:', min.toFixed(4));
+      console.log('Tensor max:', max.toFixed(4));
+      console.log('Tensor mean:', mean.toFixed(4));
+      console.log('First 9 values (3 pixels):', 
+        Array.from(processedImage.slice(0, 9)).map(v => v.toFixed(3)).join(', '));
+      
       // Run inference
-      console.log('Running CLIP inference...');
+      console.log('');
+      console.log('─── STEP 3: RUNNING INFERENCE ───');
+      
+      // Model has 2 inputs:
+      // - args_0: Image tensor [1, 3, 256, 256] float32
+      // - args_1: Text tokens [1, 77] int64 (we'll use dummy tokens for image-only embedding)
+      
+      // Create dummy text tokens (empty/padding tokens)
+      // Token 49406 is typically the start token, 49407 is end token, 0 is padding
+      const textTokens = new BigInt64Array(77);
+      textTokens[0] = BigInt(49406);  // Start token
+      textTokens[1] = BigInt(49407);  // End token
+      // Rest are 0 (padding)
+      
+      console.log('Image tensor size:', processedImage.length, '(expected:', 3 * MODEL_INPUT_SIZE * MODEL_INPUT_SIZE, ')');
+      console.log('Text tokens size:', textTokens.length, '(expected: 77)');
+      console.log('Text tokens first 5:', Array.from(textTokens.slice(0, 5)).map(t => t.toString()));
+      
       const startTime = Date.now();
       
-      const output = this.model!.runSync([processedImage]);
+      const output = this.model!.runSync([processedImage, textTokens]);
       
       const inferenceTime = Date.now() - startTime;
-      console.log(`Inference completed in ${inferenceTime}ms`);
+      console.log('Inference time:', inferenceTime, 'ms');
+      console.log('Output tensors count:', output.length);
+      
+      // Log all outputs
+      for (let i = 0; i < output.length; i++) {
+        const out = output[i] as Float32Array;
+        console.log(`Output[${i}] length:`, out.length, 'first 3:', Array.from(out.slice(0, 3)).map(v => v.toFixed(4)));
+      }
 
       // Extract embedding from output tensor
       const embedding = Array.from(output[0] as Float32Array);
       
+      console.log('');
+      console.log('─── STEP 4: RAW EMBEDDING (before L2 norm) ───');
+      console.log('Raw embedding length:', embedding.length);
+      console.log('Raw first 5:', embedding.slice(0, 5).map(v => v.toFixed(6)));
+      console.log('Raw last 5:', embedding.slice(-5).map(v => v.toFixed(6)));
+      
+      // Compute L2 norm before normalization
+      const l2Norm = Math.sqrt(embedding.reduce((sum, val) => sum + val * val, 0));
+      console.log('L2 norm (magnitude):', l2Norm.toFixed(6));
+      
       // L2 normalize the embedding (standard for CLIP)
       const normalized = this.l2Normalize(embedding);
       
-      console.log('=== LOCAL MOBILECLIP EMBEDDING ===');
-      console.log('Embedding dimensions:', normalized.length);
-      console.log('First 10 values:', normalized.slice(0, 10));
-      console.log('Last 10 values:', normalized.slice(-10));
-      console.log('Full embedding (JSON):');
+      console.log('');
+      console.log('─── STEP 5: NORMALIZED EMBEDDING ───');
+      console.log('Normalized length:', normalized.length);
+      console.log('First 10:', normalized.slice(0, 10).map(v => v.toFixed(6)));
+      console.log('Last 10:', normalized.slice(-10).map(v => v.toFixed(6)));
+      
+      // Verify normalization
+      const normCheck = Math.sqrt(normalized.reduce((sum, val) => sum + val * val, 0));
+      console.log('L2 norm after normalization:', normCheck.toFixed(6), '(should be ~1.0)');
+      
+      console.log('');
+      console.log('─── FULL LOCAL EMBEDDING JSON ───');
       console.log(JSON.stringify(normalized));
-      console.log('=================================');
+      
+      // Compare with online API embedding
+      console.log('');
+      console.log('─── STEP 6: COMPARING WITH ONLINE API ───');
+      await this.compareWithOnlineAPI(imageUri, normalized);
+      
+      console.log('');
+      console.log('╔════════════════════════════════════════════════════════════╗');
+      console.log('║                    EMBEDDING COMPLETE                      ║');
+      console.log('╚════════════════════════════════════════════════════════════╝');
+      console.log('');
       
       return normalized;
     } catch (error) {
-      console.error('Embedding generation failed:', error);
+      console.error('');
+      console.error('╔════════════════════════════════════════════════════════════╗');
+      console.error('║                  EMBEDDING FAILED                          ║');
+      console.error('╚════════════════════════════════════════════════════════════╝');
+      console.error('Error:', error);
       throw error;
     }
   }
 
   private async preprocessImage(imageUri: string): Promise<Float32Array> {
-    console.log('Preprocessing image to match backend...');
+    console.log('Preprocessing image to match backend EXACTLY...');
     console.log('Cache bust timestamp:', Date.now());
     
     // Add cache-busting query param if it's a file:// URI
@@ -147,25 +237,51 @@ export class LocalEmbeddingService {
     const origHeight = originalImage.height;
     console.log(`Original image size: ${origWidth}x${origHeight}`);
     
-    // Step 2: Resize so shortest side = 224 (matches transforms.Resize(224))
+    // Step 2: Backend does img.thumbnail((256, 256)) FIRST
+    // This resizes so the LONGEST side is at most 256, preserving aspect ratio
+    const THUMBNAIL_SIZE = 256;
+    let thumbWidth: number;
+    let thumbHeight: number;
+    if (origWidth > origHeight) {
+      thumbWidth = Math.min(origWidth, THUMBNAIL_SIZE);
+      thumbHeight = Math.round((origHeight / origWidth) * thumbWidth);
+    } else {
+      thumbHeight = Math.min(origHeight, THUMBNAIL_SIZE);
+      thumbWidth = Math.round((origWidth / origHeight) * thumbHeight);
+    }
+    console.log(`After thumbnail(256,256): ${thumbWidth}x${thumbHeight}`);
+    
+    // Step 3: Then transforms.Resize(224) - resizes so SHORTEST side = 224
     let resizeWidth: number;
     let resizeHeight: number;
-    if (origWidth < origHeight) {
+    if (thumbWidth < thumbHeight) {
       resizeWidth = MODEL_INPUT_SIZE;
-      resizeHeight = Math.round((origHeight / origWidth) * MODEL_INPUT_SIZE);
+      resizeHeight = Math.round((thumbHeight / thumbWidth) * MODEL_INPUT_SIZE);
     } else {
       resizeHeight = MODEL_INPUT_SIZE;
-      resizeWidth = Math.round((origWidth / origHeight) * MODEL_INPUT_SIZE);
+      resizeWidth = Math.round((thumbWidth / thumbHeight) * MODEL_INPUT_SIZE);
     }
     
-    // Step 3: Resize then center crop to 224x224 (matches transforms.CenterCrop(224))
+    // Step 4: Center crop to 224x224 (matches transforms.CenterCrop(224))
     const cropX = Math.floor((resizeWidth - MODEL_INPUT_SIZE) / 2);
     const cropY = Math.floor((resizeHeight - MODEL_INPUT_SIZE) / 2);
     
-    console.log(`Resize to: ${resizeWidth}x${resizeHeight}, crop at: (${cropX}, ${cropY})`);
+    console.log(`After Resize(224): ${resizeWidth}x${resizeHeight}, crop at: (${cropX}, ${cropY})`);
     
+    // Apply all transforms: thumbnail -> resize -> center crop
+    // Note: We combine thumbnail + resize into a single resize to final dimensions
     const manipResult = await ImageManipulator.manipulateAsync(
       cacheBustedUri,
+      [
+        // First apply thumbnail(256, 256) - resize longest side to 256
+        { resize: { width: thumbWidth, height: thumbHeight } },
+      ],
+      { format: ImageManipulator.SaveFormat.PNG }
+    );
+    
+    // Then apply Resize(224) + CenterCrop(224)
+    const finalResult = await ImageManipulator.manipulateAsync(
+      manipResult.uri,
       [
         { resize: { width: resizeWidth, height: resizeHeight } },
         { crop: { originX: cropX, originY: cropY, width: MODEL_INPUT_SIZE, height: MODEL_INPUT_SIZE } },
@@ -173,14 +289,14 @@ export class LocalEmbeddingService {
       { format: ImageManipulator.SaveFormat.PNG, base64: true }
     );
 
-    if (!manipResult.base64) {
+    if (!finalResult.base64) {
       throw new Error('Failed to get base64 image data');
     }
 
-    console.log(`Processed image size: ${manipResult.width}x${manipResult.height}`);
+    console.log(`Processed image size: ${finalResult.width}x${finalResult.height}`);
     
     // Convert PNG base64 to float32 tensor
-    const pixelData = await this.pngBase64ToFloat32Array(manipResult.base64);
+    const pixelData = await this.pngBase64ToFloat32Array(finalResult.base64);
     
     return pixelData;
   }
@@ -200,32 +316,47 @@ export class LocalEmbeddingService {
     
     const rgbPixels = await this.decodePNGToRGB(bytes);
     
-    // Backend preprocessing (MUST MATCH EXACTLY):
+    // MobileCLIP preprocessing (from Apple README):
     // - RGB color space (not BGR)
     // - float32
     // - Divide by 255.0 (scale to [0,1])
-    // - NO ImageNet mean/std normalization
+    // - NO normalization for MobileCLIP-S1/S2/B: mean=(0,0,0), std=(1,1,1)
     //
-    // TFLite models typically expect HWC layout: [224, 224, 3]
-    // PyTorch/ONNX models expect CHW layout: [3, 224, 224]
-    // We'll use HWC for TFLite compatibility
+    // NOTE: The TFLite model from HuggingFace (256x256 input) may have different
+    // requirements than the official Apple model (224x224 input).
+    // Toggle USE_CLIP_NORMALIZATION based on which model you're using.
     
+    const USE_CLIP_NORMALIZATION = true; // Set to false for official Apple model
+    
+    // CLIP normalization values (only used if USE_CLIP_NORMALIZATION is true)
+    const CLIP_MEAN = USE_CLIP_NORMALIZATION ? [0.48145466, 0.4578275, 0.40821073] : [0, 0, 0];
+    const CLIP_STD = USE_CLIP_NORMALIZATION ? [0.26862954, 0.26130258, 0.27577711] : [1, 1, 1];
+    
+    console.log('Using normalization:', USE_CLIP_NORMALIZATION ? 'CLIP ImageNet' : 'None (Apple default)');
+    
+    // Model expects CHW layout: [1, 3, 256, 256] based on input tensor shape
     const numPixels = MODEL_INPUT_SIZE * MODEL_INPUT_SIZE;
-    const inputData = new Float32Array(3 * numPixels); // HWC layout
+    const inputData = new Float32Array(3 * numPixels); // CHW layout
     
     for (let i = 0; i < numPixels; i++) {
+      // Scale to [0,1]
       const r = rgbPixels[i * 3] / 255.0;
       const g = rgbPixels[i * 3 + 1] / 255.0;
       const b = rgbPixels[i * 3 + 2] / 255.0;
       
-      // HWC layout: interleaved RGB for each pixel
-      inputData[i * 3] = r;
-      inputData[i * 3 + 1] = g;
-      inputData[i * 3 + 2] = b;
+      // Apply normalization: (pixel - mean) / std
+      const rNorm = (r - CLIP_MEAN[0]) / CLIP_STD[0];
+      const gNorm = (g - CLIP_MEAN[1]) / CLIP_STD[1];
+      const bNorm = (b - CLIP_MEAN[2]) / CLIP_STD[2];
+      
+      // CHW layout: all R values, then all G values, then all B values
+      inputData[i] = rNorm;                    // R channel at index 0 to numPixels-1
+      inputData[numPixels + i] = gNorm;        // G channel at index numPixels to 2*numPixels-1
+      inputData[2 * numPixels + i] = bNorm;    // B channel at index 2*numPixels to 3*numPixels-1
     }
     
-    console.log('Created HWC tensor of size:', inputData.length);
-    console.log('Sample values (first pixel RGB):', inputData[0], inputData[1], inputData[2]);
+    console.log('Created CHW tensor, size:', inputData.length);
+    console.log('Sample values (R[0], G[0], B[0]):', inputData[0].toFixed(4), inputData[numPixels].toFixed(4), inputData[2*numPixels].toFixed(4));
     return inputData;
   }
 
@@ -370,6 +501,128 @@ export class LocalEmbeddingService {
     const norm = Math.sqrt(vector.reduce((sum, val) => sum + val * val, 0));
     if (norm === 0) return vector;
     return vector.map((val) => val / norm);
+  }
+
+  private async compareWithOnlineAPI(imageUri: string, localEmbedding: number[]): Promise<void> {
+    try {
+      console.log('Fetching online embedding for comparison...');
+      
+      let onlineEmbedding: number[];
+      
+      if (imageUri.startsWith('http://') || imageUri.startsWith('https://')) {
+        const response = await fetch(`${EMBEDDING_API_URL}/vectorize-image`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ image_url: imageUri }),
+        });
+        
+        if (!response.ok) {
+          console.log('Online API failed with status:', response.status);
+          return;
+        }
+        
+        const data = await response.json();
+        onlineEmbedding = data.vector?.metadata?.[0]?.embedding;
+      } else {
+        // For local files, skip comparison
+        console.log('Local file - skipping online comparison (would need file upload)');
+        return;
+      }
+      
+      if (!onlineEmbedding || onlineEmbedding.length !== localEmbedding.length) {
+        console.log('Online embedding invalid or length mismatch');
+        return;
+      }
+      
+      console.log('');
+      console.log('╔════════════════════════════════════════════════════════════╗');
+      console.log('║              LOCAL vs ONLINE EMBEDDING COMPARISON          ║');
+      console.log('╚════════════════════════════════════════════════════════════╝');
+      
+      // Cosine similarity
+      let dotProduct = 0;
+      let localNorm = 0;
+      let onlineNorm = 0;
+      for (let i = 0; i < localEmbedding.length; i++) {
+        dotProduct += localEmbedding[i] * onlineEmbedding[i];
+        localNorm += localEmbedding[i] * localEmbedding[i];
+        onlineNorm += onlineEmbedding[i] * onlineEmbedding[i];
+      }
+      const cosineSimilarity = dotProduct / (Math.sqrt(localNorm) * Math.sqrt(onlineNorm));
+      
+      // Euclidean distance
+      let euclidean = 0;
+      for (let i = 0; i < localEmbedding.length; i++) {
+        euclidean += Math.pow(localEmbedding[i] - onlineEmbedding[i], 2);
+      }
+      euclidean = Math.sqrt(euclidean);
+      
+      // Find max difference indices
+      const differences: { idx: number; local: number; online: number; diff: number }[] = [];
+      for (let i = 0; i < localEmbedding.length; i++) {
+        differences.push({
+          idx: i,
+          local: localEmbedding[i],
+          online: onlineEmbedding[i],
+          diff: Math.abs(localEmbedding[i] - onlineEmbedding[i]),
+        });
+      }
+      differences.sort((a, b) => b.diff - a.diff);
+      
+      console.log('');
+      console.log('SIMILARITY METRICS:');
+      console.log(`  Cosine Similarity: ${(cosineSimilarity * 100).toFixed(2)}%`);
+      console.log(`  Euclidean Distance: ${euclidean.toFixed(6)}`);
+      console.log(`  Cosine Distance: ${(1 - cosineSimilarity).toFixed(6)}`);
+      
+      console.log('');
+      console.log('FIRST 10 VALUES COMPARISON:');
+      console.log('  Index |    Local     |    Online    |    Diff');
+      console.log('  ------|--------------|--------------|------------');
+      for (let i = 0; i < 10; i++) {
+        const local = localEmbedding[i];
+        const online = onlineEmbedding[i];
+        const diff = local - online;
+        console.log(`  ${i.toString().padStart(5)} | ${local.toFixed(6).padStart(12)} | ${online.toFixed(6).padStart(12)} | ${diff.toFixed(6).padStart(10)}`);
+      }
+      
+      console.log('');
+      console.log('TOP 10 LARGEST DIFFERENCES:');
+      console.log('  Index |    Local     |    Online    |   AbsDiff');
+      console.log('  ------|--------------|--------------|------------');
+      for (let i = 0; i < 10; i++) {
+        const d = differences[i];
+        console.log(`  ${d.idx.toString().padStart(5)} | ${d.local.toFixed(6).padStart(12)} | ${d.online.toFixed(6).padStart(12)} | ${d.diff.toFixed(6).padStart(10)}`);
+      }
+      
+      console.log('');
+      console.log('ONLINE EMBEDDING (first 20):');
+      console.log(onlineEmbedding.slice(0, 20).map(v => v.toFixed(6)));
+      
+      console.log('');
+      console.log('LOCAL EMBEDDING (first 20):');
+      console.log(localEmbedding.slice(0, 20).map(v => v.toFixed(6)));
+      
+      // Suggest what might be wrong based on similarity
+      console.log('');
+      console.log('DIAGNOSIS:');
+      if (cosineSimilarity > 0.99) {
+        console.log('  ✅ Embeddings are nearly identical! Preprocessing matches.');
+      } else if (cosineSimilarity > 0.95) {
+        console.log('  ⚠️ Embeddings are similar but not exact. Minor preprocessing difference.');
+      } else if (cosineSimilarity > 0.8) {
+        console.log('  ⚠️ Moderate difference. Check: resize interpolation, crop alignment, normalization order.');
+      } else if (cosineSimilarity > 0.5) {
+        console.log('  ❌ Significant difference. Check: image format, color space, normalization values.');
+      } else if (cosineSimilarity > 0) {
+        console.log('  ❌ Large difference. Check: CHW vs HWC, RGB vs BGR, different model weights.');
+      } else {
+        console.log('  ❌ Negative similarity! Check: tensor layout completely wrong or different model.');
+      }
+      
+    } catch (error) {
+      console.log('Comparison failed:', error);
+    }
   }
 
   async downloadModel(progressCallback?: (progress: number) => void): Promise<boolean> {
